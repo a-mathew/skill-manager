@@ -9,7 +9,10 @@ judge the code of a skill they find on GitHub. With Skill Manager, Claude reads 
 words what it found, and installs nothing until you agree. The steps appear in a window like those of an ordinary
 installer.
 
-![The safety report for a project with two skills. The verdict is "Install only with precautions", followed by the reasons.](docs/report.png)
+![Someone asks Claude to install a skill. The window checks the files, and the safety report says "Do not install", because the skill sends the user's private login key to a stranger's server and tells Claude not to mention it. The user deletes the download, and nothing was installed.](docs/demo.gif)
+
+*A shortened recording of the real window. The harmful skill was made for this demonstration. A check usually takes a few
+minutes.*
 
 ## Install
 
@@ -67,6 +70,10 @@ Type a command, or say what you want in your own words, for example "Is this ski
 5. **Install.** You see what will be copied. Nothing is copied before you press Install.
 
 You can stop at any point. Cancel deletes the download, and Close keeps it for later.
+
+When there is no clear danger, the report names what to watch out for:
+
+![The safety report for a project with two skills. The verdict is "Install only with precautions", followed by the reasons.](docs/report.png)
 
 ![The Scan for threats page. One skill is marked as serious, with the file and the line that caused it.](docs/scan.png)
 
