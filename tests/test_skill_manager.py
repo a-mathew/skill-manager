@@ -107,7 +107,7 @@ class Window(Base):
 
     def call(self, path: str, body=None) -> bytes:
         address = f"http://127.0.0.1:{self.info['port']}{path}{'&' if '?' in path else '?'}t={self.info['token']}"
-        return urllib.request.urlopen(urllib.request.Request(address, data=json.dumps(body).encode() if body else None), timeout=40).read()
+        return urllib.request.urlopen(urllib.request.Request(address, data=None if body is None else json.dumps(body).encode()), timeout=40).read()
 
     def until(self, test) -> dict:
         for _ in range(200):
@@ -124,9 +124,9 @@ class Window(Base):
         key = self.until(lambda s: s["status"] == "ask")["key"]
         return json.loads(self.call("/choice", {"key": key, "button": button, "options": options or {}, "row": row, "sure": sure}))
 
-    def test_uninstall_asks_first(self):
-        skill(self.skills, "notes")
-        command = subprocess.Popen([sys.executable, str(SM), "go", "list"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def start(self, *arguments) -> subprocess.Popen:
+        """Start a command and open its window, the way a browser does."""
+        command = subprocess.Popen([sys.executable, str(SM), *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(lambda: (command.poll() is None and command.kill(), command.stdout.close(), command.stderr.close()))
         note = self.home / "ui" / "server.json"
         for _ in range(200):
@@ -144,7 +144,46 @@ class Window(Base):
                 except OSError:
                     return
         threading.Thread(target=stay, daemon=True).start()
+        return command
 
+    def result(self, command: subprocess.Popen) -> dict:
+        return json.loads(command.communicate(timeout=60)[0].decode("utf-8"))
+
+    def test_a_folder_of_your_own_is_not_called_a_download(self):
+        own = skill(self.box / "mine", "notes")
+        command = self.start("go", "install", str(own), "--budget", "0")
+        session = self.result(command)["session"]
+        judgement = self.box / "judgement.json"
+        write(judgement, {"verdict": "danger", "reason": "For this test.", "findings": []})
+        command = subprocess.Popen([sys.executable, str(SM), "go", "report", "--session", session, "--file", str(judgement)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: (command.poll() is None and command.kill(), command.stdout.close(), command.stderr.close()))
+        screen = self.until(lambda s: s["title"] == "Safety report" and s["status"] == "ask")
+        self.assertEqual([button["id"] for button in screen["buttons"]], ["done"])
+        self.assertNotIn("download", json.dumps(screen).lower())
+        self.press("done")
+        self.call("/bye", {})                             # what the page sends when it closes
+        answer = self.result(command)
+        self.assertTrue(answer["ok"])
+        self.assertFalse(answer.get("installed") or answer.get("download_kept") or answer.get("download_deleted"), answer)
+        self.assertTrue((own / "SKILL.md").is_file())
+
+    def test_a_stored_download_is_still_a_download(self):
+        import flow
+        kept = skill(self.home / "quarantine", "notes-20260101-120000").resolve()
+        write(kept.parent / (kept.name + ".about.json"), {"name": "notes", "url": "https://github.com/example/notes", "path": str(kept)})
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(kept.parent)                             # here the name is also that of an existing folder
+        for target, local in ((kept.name, False), (str(skill(self.box / "mine", "notes")), True)):
+            work = flow.Flow(None)
+            work.win = type("Silent", (), {"__getattr__": lambda self, name: lambda *a, **k: None})()
+            work._download = lambda session, *rest: (_ for _ in ()).throw(flow.Problem("far enough"))
+            with self.assertRaises(flow.Problem):
+                work.begin("install", target)
+            self.assertEqual(bool(work.session["local"]), local, target)
+
+    def test_uninstall_asks_first(self):
+        skill(self.skills, "notes")
+        command = self.start("go", "list")
         self.until(lambda s: s["title"] == "Installed" and s["status"] == "ask")
         self.press("remove", "notes")
         self.until(lambda s: s["title"] == "Uninstall notes")
@@ -154,8 +193,7 @@ class Window(Base):
         self.until(lambda s: s["title"] == "Installed" and s["status"] == "ask")
         self.assertFalse((self.skills / "notes").exists())
         self.press("done")
-        result = json.loads(command.communicate(timeout=30)[0].decode("utf-8"))
-        self.assertEqual(result["did"], ["uninstalled notes"])
+        self.assertEqual(self.result(command)["did"], ["uninstalled notes"])
 
 
 class Files(unittest.TestCase):

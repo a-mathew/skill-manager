@@ -115,6 +115,11 @@ def sure(title: str, text: str, yes: str, no: str = "Go back", danger: bool = Tr
     return {"title": title, "text": text, "yes": yes, "no": no, "danger": danger, **({"when": when} if when else {})}
 
 
+def _steps(session: dict) -> list:
+    """The steps on the left. A folder that is already on the computer is opened, not downloaded."""
+    return [("Open folder" if step == "Download" and session.get("local") else step) for step in STEPS[session["mode"]]]
+
+
 def _unchanged(session: dict) -> str:
     return (f"{session.get('replaces') or session.get('name') or 'The skill'} stays as it is." if session["mode"] in ("update", "check") else "Nothing has been installed.")
 
@@ -308,7 +313,10 @@ class Flow:
         for note in (data_home() / "sessions").glob("*.json"):       # notes of commands nobody came back to
             if time.time() - note.stat().st_mtime > 7 * 86400:
                 remove_path(note)
-        steps = STEPS[mode]
+        if mode not in ("check", "update"):
+            own = fetch.parse_target(target)
+            session["local"] = own["path"] if own["kind"] == "local" and not fetch.reopen(target) else None      # a stored download is still one
+        steps = _steps(session)
         self.win.show({"heading": f"{mode.capitalize()} " + re.split(r"[\\/]", target.rstrip("\\/"))[-1], "steps": steps, "title": "Starting", "status": "working"})
         if mode == "test" and not self._sandbox_ready():
             raise Problem("There is no sandbox on this computer, so nothing can be tried out safely. "
@@ -384,7 +392,7 @@ class Flow:
             if kept:
                 got = kept
             else:
-                progress("Downloading")
+                progress("Opening the folder" if session.get("local") else "Downloading")
                 got = fetch.fetch(target, ref, force, use_login)
                 if not got["ok"]:
                     raise Problem(" ".join(filter(None, [got.get("error"), got.get("hint")])))
@@ -404,7 +412,9 @@ class Flow:
 
         text = ("The copy you kept earlier is used. " if kept else "The project goes into a holding folder with everything that could "
                 "run switched off. ") + "Your GitHub login is " + ("used, because you asked for it." if use_login else "not used.")
-        got = self.work("Looking for a newer version" if item else "Downloading", text, job)
+        if session.get("local"):
+            text = "Your folder is read where it is. Nothing in it is run or changed."
+        got = self.work("Looking for a newer version" if item else "Opening the folder" if session.get("local") else "Downloading", text, job)
         if got.get("same"):
             self.tell("Up to date", [{"type": "text", "text": f"You already have the newest version of {item['name']}."}])
             raise Ended(up_to_date=item["name"])
@@ -501,10 +511,10 @@ class Flow:
         state, mode = session.get("state"), session["mode"]
         if state == "aborted":
             remove_path(_session_file(session["id"]))
-            return {"ok": True, "cancelled": True, "download_deleted": True}
+            return {"ok": True, "cancelled": True, "download_deleted": not session.get("local") or None}
         if state == "closed":
             return {"ok": True, "ended": "close", "download_kept": bool(session.get("download"))}
-        steps = STEPS[mode]
+        steps = _steps(session)
         self.win.show({"heading": f"{mode.capitalize()} {session['name']}", "steps": steps, "title": "Report", "status": "working"})
         if state == "stopped":
             self.current = steps.index("Report")
@@ -538,7 +548,7 @@ class Flow:
         self.current = STEPS[mode].index("Report")
         if mode in ("install", "update"):
             if level == "danger" or not (can_install or plan):
-                buttons = [{"id": "keep", "label": "Keep download"}, {**delete, "primary": True}]
+                buttons = [{"id": "keep", "label": "Keep download"}, {**delete, "primary": True}] if session.get("download") else [{**DONE, "primary": True}]
             else:
                 buttons = [_ending(session), {"id": "next", "label": "Continue", "primary": True}]
         elif mode == "check":
@@ -551,7 +561,8 @@ class Flow:
                       ([{"id": "next", "label": "Install"}] if can_install else []) + [{**DONE, "primary": True}]
         while True:
             button = self.ask({"title": "Safety report", "status": "ask", "current": self.current, "blocks": self._report_blocks(review, parts, trial) + (
-                               [{"type": "note", "text": "The download stays under Downloads until you delete it."}] if mode in ("scan", "test") and session.get("download") else []),
+                               [{"type": "note", "text": "The download stays under Downloads until you delete it."}] if mode in ("scan", "test") and session.get("download") else
+                               [{"type": "note", "text": "This folder was already on your computer. Skill Manager does not change or delete it."}] if session.get("local") else []),
                                "buttons": buttons})["button"]
             if button == "cancel":
                 self.abort()
