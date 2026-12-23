@@ -252,6 +252,22 @@ def about(folder: Path) -> str | None:
     return " ".join(_frontmatter(text).get("description", "").split())[:220] or None
 
 
+# What other apps do not know. Only a hint: the rest of the guide usually still works there.
+CLAUDE_ONLY = ((r"\bAskUserQuestion\b|\bTodoWrite\b|\bExitPlanMode\b|\bNotebookEdit\b|\bSlashCommand\b", "tools by Claude's names"),
+               (r"\bsub-?agents?\b|\bTask tool\b|\bAgent tool\b", "helper agents"), (r"\$ARGUMENTS\b|\$\{?CLAUDE_|^!`[^`]+`", "Claude's placeholders"),
+               (r"~/\.claude/|\.claude/(?:skills|agents|commands|settings)", "Claude's folders"))
+
+
+def claude_only(folder: Path) -> list:
+    """What in a skill's guide only Claude understands, in plain words."""
+    try:
+        text = (Path(folder) / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    front = _frontmatter(text)
+    return [words for pattern, words in CLAUDE_ONLY if re.search(pattern, text, re.M)] + (["automatic actions"] if "hooks" in front else [])
+
+
 CHARS_PER_TOKEN = 3                    # measured on English guides with the present Claude models; an estimate
 LISTED_AT_MOST = 1536                  # Claude Code cuts the description in its list of skills at this length
 

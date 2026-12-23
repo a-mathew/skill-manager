@@ -25,8 +25,10 @@ import time
 import traceback
 from pathlib import Path
 
+import apps
 import fetch
 import origin
+import pack
 import registry
 import rules
 import sandbox
@@ -53,7 +55,8 @@ DONE = {"id": "done", "label": "Close", "leaves": True}            # ends the co
 HERE = Path(__file__).resolve().parent.parent
 SESSION = 200_000                    # tokens; the size of session the shares on the context page are measured against
 LEVELS = {"serious": "Serious", "look": "Worth a look", "minor": "Minor"}
-READ = {"id": "read", "label": "Read with Claude", "hint": "Claude opens the files and judges them. This can take several minutes and counts towards your Claude usage."}
+READER = {"codex": "Codex", "antigravity": "Antigravity"}.get(os.environ.get("SKILL_MANAGER_ASSISTANT", ""), "Claude")      # who runs this and reads the code
+READ = {"id": "read", "label": f"Read with {READER}", "hint": f"{READER} opens the files and judges them. This can take several minutes and counts towards your {READER} usage."}
 LIMITS = "A check lowers the risk. It cannot prove that software is safe."
 
 
@@ -183,9 +186,9 @@ def _stopped(session: dict) -> dict:
 
 
 def _reading(session: dict) -> dict:
-    return {"title": "Claude is reading the code", "status": "working", "statusText": "Reading", "session": session["id"],
+    return {"title": f"{session.get('reader') or READER} is reading the code", "status": "working", "statusText": "Reading", "session": session["id"],
             "blocks": [{"type": "text", "text": "The automatic checks are finished. Their results are leads, and many are false alarms, "
-                                                "so Claude now opens the files behind them. The report follows here."},
+                                                f"so {session.get('reader') or READER} now opens the files behind them. The report follows here."},
                        {"type": "note", "text": "Nothing is installed without your approval."}],
             "closeSure": _closing(session), "buttons": [STOP, _ending(session, "abort", "Cancel", True)]}
 
@@ -308,7 +311,7 @@ class Flow:
 
     def begin(self, mode: str, target: str, only: str | None = None, ref: str | None = None, project: str | None = None,
               budget: int = 420, force: bool = False, use_login: bool = False, sandbox_first: bool = False) -> dict:
-        session = self.session = {"id": secrets.token_hex(4), "mode": mode, "state": "checking", "reports": [], "download": None,
+        session = self.session = {"id": secrets.token_hex(4), "mode": mode, "reader": READER, "state": "checking", "reports": [], "download": None,
                                   "project": project or self._project(), "sandbox_first": sandbox_first}
         for note in (data_home() / "sessions").glob("*.json"):       # notes of commands nobody came back to
             if time.time() - note.stat().st_mtime > 7 * 86400:
@@ -575,7 +578,7 @@ class Flow:
                 outcome = registry.set_state(session["name"], False)
                 if not outcome["ok"]:
                     raise Problem(outcome["error"])
-                self.tell("Switched off", [{"type": "text", "text": f"{session['name']} is off in new Claude sessions. It has not been deleted."}])
+                self.tell("Switched off", [{"type": "text", "text": f"{session['name']} is off in new sessions. It has not been deleted."}])
                 return {"switched_off": session["name"]}
             if button == "uninstall":
                 return self.uninstall(session["name"])
@@ -613,8 +616,8 @@ class Flow:
             blocks += [{"type": "heading", "text": "Not checked"}, {"type": "list", "items": missing}]
         return blocks + [{"type": "note", "text": LIMITS}]
 
-    def _options(self, review: dict, parts: list) -> dict | None:
-        session = self.session
+    def _options(self, review: dict, parts: list, warning: str = "") -> dict | None:
+        session, everything = self.session, parts
         before = session.get("answers") or {}
         project = session.get("project")
         old = session.get("replaces")
@@ -622,26 +625,30 @@ class Flow:
         if len(parts) > 1:
             options += [{"type": "check", "id": "part:" + p["path"], "label": p["name"], "hint": VERDICT[p["verdict"]], "value": before.get("part:" + p["path"], True)} for p in parts]
         if project and not old:
-            options.append({"type": "radio", "id": "scope", "label": "Available in", "value": before.get("scope", "global"), "choices": [
-                {"id": "global", "label": "All projects", "hint": str(skills_dir())}, {"id": "project", "label": "This project only", "hint": project}]})
-        homes = [skills_dir()] + ([skills_dir("project", project)] if project else [])
+            options.append({"type": "radio", "id": "scope", "label": "Projects", "value": before.get("scope", "global"), "choices": [
+                {"id": "global", "label": "All projects", "hint": "In the apps you tick below."}, {"id": "project", "label": "This project only, in Claude", "hint": project}]})
+        if not old:
+            options += [{"type": "check", "id": "app:" + app, "group": "Available in" if number == 0 and not project else "For all projects, use it in" if number == 0 else None, "app": app, "label": apps.APPS[app],
+                         "value": before.get("app:" + app, app == "claude")} for number, app in enumerate(apps.available())]
+        homes = [apps.folder(app) for app in apps.available()] + ([skills_dir("project", project)] if project else [])
         taken = [p["name"] for p in parts if _taken(p["name"], homes)] if not old else []
         if taken:
             options.append({"type": "radio", "id": "same", "label": f"You already have a skill called {', '.join(taken)}", "value": before.get("same", "replace"), "choices": [
                 {"id": "replace", "label": "Replace it", "hint": "A copy of the present version is kept."},
                 {"id": "beside", "label": "Install next to it", "hint": "The new one is called " + ", ".join(_free(name, homes) for name in taken) + "."}]})
         if review.get("try") and self._sandbox_ready() and not session.get("tried"):
-            options.append({"type": "check", "id": "sandbox", "label": "Try it in a sandbox first", "value": before.get("sandbox", session.get("sandbox_first", False)),
+            options.append({"type": "check", "id": "sandbox", "group": "Trial", "label": "Try it in a sandbox first", "value": before.get("sandbox", session.get("sandbox_first", False)),
                             "hint": "Runs it in a closed-off copy with fake passwords and no internet, and shows what it did."})
         state = rules.status()
         if state["core_in_place"] < state["core_total"]:
-            options.append({"type": "check", "id": "rules", "label": "Stop Claude from opening saved passwords and keys", "value": before.get("rules", False),
+            options.append({"type": "check", "id": "rules", "group": "Protection", "label": "Stop Claude from opening saved passwords and keys", "value": before.get("rules", False),
                             "hint": f"Adds {state['core_total'] - state['core_in_place']} lines to Claude's settings file. You can undo this under Protection."})
         uses = [scan.context(str(Path(session["root"]) / p["path"]), p["name"]) for p in parts]
         count = sum(sum(1 for _ in scan._files(Path(session["root"]), [p["path"]] if p["path"] != "." else None)) for p in parts)
-        answer = self.ask({"title": "Options", "status": "ask", "current": STEPS["install"].index("Options") if session["mode"] != "scan" else self.current, "options": options,
+        limited = sorted({words for p in parts for words in scan.claude_only(Path(session["root"]) / p["path"])}) if not old and len(apps.available()) > 1 else []
+        answer = self.ask({"title": "Options", "status": "ask", "statusText": warning, "current": STEPS["install"].index("Options") if session["mode"] != "scan" else self.current, "options": options,
                            "blocks": [] if len(parts) > 1 else [{"type": "text", "text": f"{parts[0]['name']} is ready to install."}],
-                           "after": [{"type": "facts", "items": ([] if project and not old else [["Copied to", str(skills_dir())]]) + [["Files", str(count)], ["Runs during install", "Nothing"],
+                           "after": [{"type": "facts", "items": ([["Outside Claude", f"May work only partly. The guide uses {', '.join(limited)}"]] if limited else []) + [["Files", str(count)], ["Runs during install", "Nothing"],
                                       ["Context", _context({k: sum(u[k] for u in uses) for k in uses[0]}) + (", all together" if len(uses) > 1 else "")]] +
                                       ([["Present version", "A copy is kept"]] if old else [])}],
                            "buttons": [_ending(session), {"id": "back", "label": "Go back"},
@@ -655,6 +662,8 @@ class Flow:
             parts = [p for p in parts if chosen.get("part:" + p["path"])]
             if not parts:
                 return self._options(review, [p for p in self._parts(review, session) if p["verdict"] != "danger"])
+        if not old and chosen.get("scope", "global") == "global" and not any(chosen.get("app:" + app) for app in apps.APPS):
+            return self._options(review, everything, "Tick at least one app.")
         if chosen.get("sandbox"):
             shown = self._trial(review, parts[0]["path"])
             session["tried"] = True
@@ -673,10 +682,11 @@ class Flow:
             name, replace = part["name"], bool(session.get("replaces")) or chosen.get("same") == "replace"
             scope = previous.get("scope", scope)
             where = str(Path(previous["location"]).parents[2]) if previous.get("scope") == "project" else session.get("project")
-            homes = [skills_dir()] + ([skills_dir("project", where)] if where else [])
+            homes = [apps.folder(app) for app in apps.APPS] + ([skills_dir("project", where)] if where else [])
+            use_in = [app for app in apps.APPS if chosen.get("app:" + app)] if scope == "global" and not session.get("replaces") else None
             if replace and not registry.info(name)["ok"]:         # present, but never recorded: record it, so that a copy is kept
                 for other in ("global", "project") if where else ("global",):
-                    if other != scope and (skills_dir(other, where) / name).exists():
+                    if (other != scope or scope == "global") and registry._on_disk(name, other, where):
                         registry.adopt(name, other, where)
             if chosen.get("same") == "beside":
                 name = _free(name, homes)
@@ -684,26 +694,29 @@ class Flow:
                                   "subpath": part["path"] if part["path"] != "." else None},
                        "verdict": {"level": part["verdict"], "summary": part["reason"], "checked_at": now()}, "quarantine": session.get("download"), "reports": session.get("reports")}
             try:
-                outcome = registry.place(str(Path(session["root"]) / part["path"]), name, scope, where, replace, details, yes=True)
+                outcome = registry.place(str(Path(session["root"]) / part["path"]), name, scope, where, replace, details, yes=True, use_in=use_in)
             except (OSError, Problem) as error:
                 outcome = {"ok": False, "error": str(error)}
-            (done if outcome["ok"] else failed).append({"name": name, "location": outcome.get("location"), "error": outcome.get("error")})
+            (done if outcome["ok"] else failed).append({"name": name, "location": outcome.get("location"), "error": outcome.get("error"), "apps": outcome.get("available_in"), "without": outcome.get("not_available_in")})
         added = None
         if chosen.get("rules") and done:
             added = rules.apply("core", yes=True).get("added", 0)
         blocks = []
         if done:
             names = " and ".join(filter(None, [", ".join(f"{d['name']}" for d in done[:-1]), f"{done[-1]['name']}"]))
-            blocks += [{"type": "text", "text": f"{names} {'is' if len(done) == 1 else 'are'} available in new Claude sessions."},
+            blocks += [{"type": "text", "text": f"{names} {'is' if len(done) == 1 else 'are'} available in new sessions of {apps.names(done[0]['apps'] or ['claude'])}."},
                        {"type": "facts", "items": [["Installed in", str(Path(done[0]["location"]).parent)]] +
                         [["Context" + (f", {d['name']}" if len(done) > 1 else ""), _context(scan.context(d["location"], d["name"]))] for d in done] +
                         ([["Protection", f"{added} rules added"]] if added is not None else []) + ([["Download", "Stored under Downloads"]] if session.get("download") else [])}]
+        without = [f"{d['name']}: {problem}" for d in done for problem in d["without"] or []]
+        if without:
+            blocks += [{"type": "heading", "text": "Not available everywhere"}, {"type": "list", "items": without}]
         if failed:
             blocks += [{"type": "heading", "text": "Not installed"}, {"type": "findings", "items": [{"level": "high", "title": f["name"], "detail": f["error"]} for f in failed]}]
         if done:
-            blocks += [{"type": "heading", "text": "To remove"}, {"type": "code", "text": "\n".join(f"/skill-manager uninstall {d['name']}" for d in done)}]
+            blocks += [{"type": "heading", "text": "To remove"}, {"type": "code", "text": "\n".join(f"{'$' if READER == 'Codex' else '/'}skill-manager uninstall {d['name']}" for d in done)}]
         self.tell("Installed" if done and not failed else "Partly installed" if done else "Not installed", blocks, "done" if done else "error")
-        return {"installed": [{"name": d["name"], "location": d["location"]} for d in done], "failed": [{"name": f["name"], "error": f["error"]} for f in failed],
+        return {"installed": [{"name": d["name"], "location": d["location"], "available_in": d["apps"]} for d in done], "failed": [{"name": f["name"], "error": f["error"]} for f in failed],
                 "rules_added": added, "trial": session.get("trial"), "download_kept": bool(session.get("download"))}
 
     def _approve_plan(self, plan: list) -> dict:
@@ -714,7 +727,7 @@ class Flow:
                            "buttons": [_ending(self.session), {"id": "go", "label": "Run these steps", "primary": True}]})
         if answer["button"] == "cancel":
             self.abort()
-        self.win.show({"title": "Installing", "status": "working", "statusText": "Claude is carrying out the steps", "current": STEPS["install"].index("Install"),
+        self.win.show({"title": "Installing", "status": "working", "statusText": f"{READER} is carrying out the steps", "current": STEPS["install"].index("Install"),
                        "blocks": [{"type": "code", "text": "\n".join(plan)}]})
         return {"approved_plan": plan, "folder": self.session["root"], "download_kept": True,
                 "next": "references/other-kinds.md. Run only these steps, record what was added, then: go say --file SCREEN"}
@@ -830,7 +843,7 @@ class Flow:
                            "buttons": [{"id": "cancel", "label": "Cancel"}, {"id": "go", "label": "Uninstall", "primary": True, "danger": True, "sure": [
                                sure(f"Are you sure you want to remove every trace of {name}?", "The skill and everything kept with it (downloads, reports, older versions) will be deleted. "
                                     "**This cannot be undone.**", "Remove everything", when={"how": "purge"}),
-                               sure(f"Are you sure you want to uninstall {name}?", "It will no longer be available in new Claude sessions. A copy is kept, so you can restore it later.", "Uninstall")]}]})
+                               sure(f"Are you sure you want to uninstall {name}?", "It will no longer be available in new sessions of any app." + _own_copies(name) + " A copy is kept, so you can restore it later.", "Uninstall")]}]})
         if answer["button"] == "cancel":
             self.tell("Cancelled", [{"type": "text", "text": f"{name} is still installed."}])
             return {"cancelled": True}
@@ -857,8 +870,8 @@ class Flow:
         """enable, disable, restore, adopt: one step, reversible, asked for by name."""
         act = {"enable": lambda: registry.set_state(self._known(name)["name"], True), "disable": lambda: registry.set_state(self._known(name)["name"], False),
                "restore": lambda: registry.restore(name), "adopt": lambda: self._adopt(name)}[command]
-        words = {"enable": ("Switched on", "is on in new Claude sessions."), "disable": ("Switched off", "is off in new Claude sessions. It has not been deleted."),
-                 "restore": ("Restored", "is back, and available in new Claude sessions."), "adopt": ("On record", "is on record. From now on you are told when its files change. It has not been checked for safety yet.")}[command]
+        words = {"enable": ("Switched on", "is on in new sessions."), "disable": ("Switched off", "is off in new sessions. It has not been deleted."),
+                 "restore": ("Restored", "is back, and available in new sessions."), "adopt": ("On record", "is on record. From now on you are told when its files change. It has not been checked for safety yet.")}[command]
         outcome = act()
         if not outcome["ok"]:
             raise Problem(outcome["error"])
@@ -913,7 +926,34 @@ class Flow:
             return outcome["error"]
         if not outcome.get("unchanged"):
             self.did.append(f"switched {'on' if on else 'off'} {name}")
-        return f"{name} is {'on' if on else 'off'}. This takes effect in new Claude sessions."
+        problems = f" This did not work: {'; '.join(outcome['problems'])}." if outcome.get("problems") else ""
+        where = f"on in {apps.names(outcome.get('available_in') or ['claude'])}" if on else "off"
+        return f"{name} is {where}. This takes effect in new sessions.{_own_copies(found['name'])}{problems}"
+
+    def _use_in(self, name: str, app: str) -> str:
+        """The switch of one app was pressed: on if it was off, and the other way round."""
+        found = self._known(name)
+        item = registry.info(found["name"])["item"]
+        on = item.get("state") == "disabled" or apps.state(app, found["name"], Path(item["location"])) == "off"
+        outcome = registry.set_app(found["name"], app, on)
+        if not outcome["ok"]:
+            if found["new"]:
+                registry.release(found["name"])
+            return outcome["error"]
+        self.did.append(f"made {name} available in {apps.APPS[app]}" if on else f"took {name} out of {apps.APPS[app]}")
+        limited = scan.claude_only(registry._present(registry.load()["items"][found["name"]])) if on and app != "claude" else []
+        return (f"{name} is now {'on' if on else 'off'} in {apps.APPS[app]}. This takes effect in new sessions." +
+                (f" It may work only partly there: the guide uses {', '.join(limited)}." if limited else ""))
+
+    @staticmethod
+    def _apps_of(name: str, folder: Path, on: bool, scope: str | None) -> list:
+        """The switches for one skill: one for each app on this computer, and for any other app that has it."""
+        if scope == "project":
+            return []
+        found = apps.states(name, folder) if on else dict.fromkeys(apps.APPS, "off")
+        own = folder.resolve() == HERE
+        return [{"id": "app:" + app, "app": app, "label": apps.APPS[app], "on": found[app] != "off", "own": found[app] == "own", "fixed": own and found[app] == "home"}
+                for app in apps.APPS if found[app] != "off" or apps.installed(app)]
 
     def _page_installed(self):
         data, items = registry.listing(self._project()), registry.load()
@@ -922,14 +962,16 @@ class Flow:
             on, item, verdict = row["state"] == "enabled", items["items"][row["name"]], row["verdict"]
             maker = origin.skill(registry._present(item), item.get("source")) if row["kind"] == "skill" else origin.skill(Path("-"), item.get("source"))
             notes = [maker.get("line"), None if on else "Switched off", "This project only" if row["scope"] == "project" else None,
-                     f"Installed {row['installed']}, {SHORT.get(verdict, 'not checked yet')}" if not row["adopted"] else f"Read by Claude: {SHORT[verdict]}" if verdict in SHORT else None]
+                     f"Installed {row['installed']}, {SHORT.get(verdict, 'not checked yet')}" if not row["adopted"] else f"Read before: {SHORT[verdict]}" if verdict in SHORT else None]
             rows.append({"name": row["name"], "title": row["name"], "about": scan.about(registry._present(item)) if row["kind"] == "skill" else None, "detail": ". ".join(filter(None, notes)) or None,
                          "group": maker["group"], "alert": ". ".join(filter(None, [(maker.get("alert") or "").rstrip("."), row.get("problem")])) or None,
-                         "attention": bool(row.get("problem") or maker.get("alert")) or verdict in ("caution", "danger"), "actions": self._row_actions(row["name"], on, row["kind"] == "skill")})
+                         "attention": bool(row.get("problem") or maker.get("alert")) or verdict in ("caution", "danger"), "actions": self._row_actions(row["name"], on, row["kind"] == "skill", shared=row["scope"] != "project"),
+                         "apps": self._apps_of(row["name"], registry._present(item), on, row["scope"]) if row["kind"] == "skill" else []})
         for s in data["not_tracked"]:
             maker = origin.skill(Path(s["location"]))
             rows.append({"name": s["name"], "title": s["name"], "about": scan.about(Path(s["location"])), "detail": ". ".join(filter(None, [maker.get("line"), "This project only" if s["scope"] == "project" else None])) or None,
-                         "group": maker["group"], "alert": maker.get("alert"), "attention": bool(maker.get("alert")), "actions": self._row_actions(s["name"], True, location=s["location"])})
+                         "group": maker["group"], "alert": maker.get("alert"), "attention": bool(maker.get("alert")), "actions": self._row_actions(s["name"], True, location=s["location"], shared=s["scope"] != "project"),
+                         "apps": self._apps_of(s["name"], Path(s["location"]), True, s["scope"])})
         for row in rows:
             if row["actions"] and len(row["actions"]) == 1:
                 row["detail"] = "This is Skill Manager itself."
@@ -937,7 +979,8 @@ class Flow:
                     "detail": ". ".join(filter(None, [p.get("line"), _brings(p), "Switched off" if p["on"] is False else None])), "actions": [{"id": "plugin", "label": "Details"}]} for p in _plugins(data)]
         every = sorted(plugins + rows, key=lambda r: (not r["name"].startswith("app:"), r["title"].lower()))
         groups = [(title, [r for r in every if r["group"] == group]) for group, title in origin.GROUPS]
-        after = self._find(rows + plugins, "Search everything installed") + [block for title, members in groups if members for block in (
+        key = [{"type": "apps-key", "text": "Press a symbol to switch a skill on or off in that app.", "own": "The app has its own, separate copy" if any(a["own"] for r in rows for a in r.get("apps") or []) else None, "items": [{"app": app, "label": apps.APPS[app]} for app in apps.available()]}] if any(r.get("apps") for r in rows) else []
+        after = key + self._find(rows + plugins, "Search everything installed") + [block for title, members in groups if members for block in (
                  {"type": "heading", "text": f"{title} ({len(members)})"}, {"type": "rows", "items": members})] if rows or plugins else [{"type": "text", "text": "Nothing is installed yet. Paste a GitHub link above to begin; you see a safety report before anything is installed."}]
         if gone:
             after += [{"type": "heading", "text": "Uninstalled, copy kept"}, {"type": "rows", "items": [
@@ -952,6 +995,8 @@ class Flow:
                 return self.begin("install", link) if link else "Paste a link first."
             if button in ("on", "off"):
                 return self._switch(name, button == "on")
+            if button.startswith("app:") and button[4:] in apps.APPS:
+                return self._use_in(name, button[4:])
             if button == "restore":
                 outcome = registry.restore(name)
                 if outcome["ok"]:
@@ -982,12 +1027,12 @@ class Flow:
                 "after": after, "buttons": [DONE]}, react
 
     @staticmethod
-    def _row_actions(name: str, on: bool, skill: bool = True, location: str | None = None) -> list:
-        """The same buttons for every skill. Skill Manager itself is left out: switched off, nothing could switch it on again."""
+    def _row_actions(name: str, on: bool, skill: bool = True, location: str | None = None, shared: bool = False) -> list:
+        """The same buttons for every skill. Where the app symbols do the switching, only "Switch on" is needed besides them. Skill Manager itself is left out: switched off, nothing could switch it on again."""
         more = {"id": "more", "label": "Details"}
         if skill and name == HERE.name and (location is None or Path(location).resolve() == HERE):
             return [more]
-        return ([{"id": "off" if on else "on", "label": "Switch off" if on else "Switch on"}] if skill else []) + [more, {"id": "remove", "label": "Uninstall", "danger": True}]
+        return ([{"id": "off" if on else "on", "label": "Switch off" if on else "Switch on"}] if skill and not (shared and on) else []) + [more, {"id": "remove", "label": "Uninstall", "danger": True}]
 
     @staticmethod
     def _find(rows: list, label: str) -> list:
@@ -1003,12 +1048,48 @@ class Flow:
                     return f"{name} is no longer installed."
                 raise Problem(_missing(name))
             answer = self._show_details(found, status)
-            if answer["button"] != "refresh":
+            if answer["button"].startswith("app:") and answer["button"][4:] in apps.APPS:
+                status = self._use_in(found["item"]["name"], answer["button"][4:])
+            elif answer["button"] in ("on", "off"):
+                status = self._switch(found["item"]["name"], answer["button"] == "on")
+            elif answer["button"] == "pack":
+                status = self._pack(found["item"]["name"])
+                if self.jump:
+                    return ""
+            elif answer["button"] == "refresh":
+                status = _refreshed()
+            else:
                 break
-            status = _refreshed()
         if answer["button"] == "nav":
             self.jump = answer["row"]
         return self.begin({"read": "check"}.get(answer["button"], answer["button"]), found["item"]["name"]) if answer["button"] in ("read", "update") else ""
+
+    def _pack(self, name: str) -> str:
+        """A ZIP for a website. The user picks the website, sees what may not work there, and uploads the file."""
+        folder, site = registry._present(registry.look(name, self._project())["item"]), "gemini"
+        answer = self.ask({"title": f"Prepare {name} for a website", "status": "ask", "nav": NAV, "navNow": "installed",
+                           "blocks": [{"type": "text", "text": "The websites cannot read skills from this computer. This makes a ZIP file that you upload there yourself. Hidden files and key files are left out."}],
+                           "options": [{"type": "radio", "id": "site", "label": "For which website", "value": site, "choices": [
+                               {"id": key, "app": {"gemini": "gemini", "chatgpt": "codex", "claude": "claude"}[key], "label": label, "hint": pack.WHERE[key]} for key, label in pack.SITES.items()]}],
+                           "after": [{"type": "note", "text": "Whatever you upload is stored by that website. Do not upload skills with private information."}],
+                           "buttons": [{"id": "back", "label": "Go back"}, {"id": "make", "label": "Make the file", "primary": True}]})
+        if answer["button"] != "make":
+            self.jump = answer["row"] if answer["button"] == "nav" else None
+            return ""
+        site = answer["options"].get("site") if answer["options"].get("site") in pack.SITES else site
+        outcome = pack.make(folder, name, site)
+        if not outcome["ok"]:
+            return outcome["error"]
+        self.did.append(f"made a ZIP of {name} for {pack.SITES[site]}")
+        shown = [{"type": "facts", "items": [["File", outcome["file"]], ["Contains", _plural(outcome["files"], "file")], ["Next", outcome["upload"]]]}]
+        if outcome["remarks"]:
+            shown += [{"type": "heading", "text": "What may not work there"}, {"type": "list", "items": outcome["remarks"]}]
+        if outcome["left_out"]:
+            shown += [{"type": "heading", "text": "Left out"}, {"type": "list", "items": outcome["left_out"][:10]}]
+        answer = self.ask({"title": f"The file for {pack.SITES[site]} is ready", "status": "ask", "nav": NAV, "navNow": "installed", "blocks": shown,
+                           "buttons": [{"id": "back", "label": "Go back", "primary": True}]})
+        self.jump = answer["row"] if answer["button"] == "nav" else None
+        return ""
 
     def _show_plugin(self, name: str) -> str:
         """What Claude itself manages: who made it and what it brings along. Switching and removing is done in Claude."""
@@ -1042,17 +1123,30 @@ class Flow:
         if item.get("kind") == "skill" and registry._present(item).is_dir():
             use = scan.context(str(registry._present(item)), item["name"])
             rows.append(["Context", _context(use) + (f", and up to {_about(use['extra'])} if it opens its further guide files" if use["extra"] else "")])
-        return self.ask({"title": item["name"], "status": "ask", "statusText": status, "refresh": True, "nav": NAV, "navNow": "installed", "blocks": [{"type": "facts", "items": rows}] +
+        skill, on = item.get("kind") == "skill" and registry._present(item).is_dir(), item.get("state") != "disabled"
+        switches = self._apps_of(item["name"], registry._present(item), on, item.get("scope")) if skill else []
+        limited = scan.claude_only(registry._present(item)) if len(switches) > 1 else []
+        own = [a["label"] for a in switches if a["own"]]
+        shared = [{"type": "heading", "text": "Available in"}, {"type": "apps", "name": item["name"], "items": switches}] if switches else []
+        if own:
+            shared.append({"type": "note", "text": f"{' and '.join(own)} {'has' if len(own) == 1 else 'have'} a separate copy with the same name. It can be different, and Skill Manager leaves it alone."})
+        if limited:
+            shared.append({"type": "note", "text": f"Outside Claude it may work only partly: the guide uses {', '.join(limited)}."})
+        if skill:
+            shared.append({"type": "rows", "items": [{"name": item["name"], "title": "Use it on a website", "detail": "Makes a ZIP file that you can upload to Gemini, ChatGPT or Claude.", "actions": [{"id": "pack", "label": "Prepare"}]}]})
+        itself = skill and registry._present(item).resolve() == HERE
+        return self.ask({"title": item["name"], "status": "ask", "statusText": status, "refresh": True, "nav": NAV, "navNow": "installed", "blocks": shared + [{"type": "facts", "items": rows}] +
                            ([{"type": "text", "text": verdict["summary"]}] if verdict.get("summary") else []) +
                            ([{"type": "heading", "text": f"Changed since {day(item.get('installed_at'))}"}, {"type": "list", "items": differs}] if differs else []),
-                           "buttons": [{"id": "back", "label": "Go back"}, READ] + ([{"id": "update", "label": "Look for update", "primary": True}] if source.get("url") else [])})
+                           "buttons": [{"id": "back", "label": "Go back"}] + ([{"id": "off" if on else "on", "label": "Switch off" if on else "Switch on"}] if skill and not itself else []) +
+                                      [READ] + ([{"id": "update", "label": "Look for update", "primary": True}] if source.get("url") else [])})
 
     def _skills(self) -> list:
         """Every skill on this computer that belongs to the user or the project, with its folder."""
         data, items = registry.listing(self._project(), check=False), registry.load()["items"]
-        found = [{"name": row["name"], "folder": registry._present(items[row["name"]]), "on": row["state"] == "enabled", "tracked": True,
+        found = [{"name": row["name"], "folder": registry._present(items[row["name"]]), "on": row["state"] == "enabled", "tracked": True, "claude": row["scope"] == "project" or apps.state("claude", row["name"], registry._present(items[row["name"]])) != "off",
                   "verdict": items[row["name"]].get("verdict") or {}} for row in data["tracked"] if row["kind"] == "skill"]
-        found += [{"name": s["name"], "folder": Path(s["location"]), "on": True, "tracked": False, "verdict": {}} for s in data["not_tracked"]]
+        found += [{"name": s["name"], "folder": Path(s["location"]), "on": True, "tracked": False, "verdict": {}, "claude": s["scope"] == "project" or apps.state("claude", s["name"], Path(s["location"])) != "off"} for s in data["not_tracked"]]
         return [s for s in found if (s["folder"] / "SKILL.md").is_file()]
 
     def _page_scan(self):
@@ -1062,7 +1156,7 @@ class Flow:
         for skill, found in skills:
             verdict, level, first = skill["verdict"], found["level"], (found["signs"] or [{}])[0]
             notes = ["Switched off." if not skill["on"] else None, "No warning signs." if level == "none" else None,
-                     f"Read by Claude on {day(verdict['checked_at'])}: {SHORT[verdict['level']]}." if verdict.get("level") in SHORT and verdict.get("checked_at") else None]
+                     f"Read on {day(verdict['checked_at'])}: {SHORT[verdict['level']]}." if verdict.get("level") in SHORT and verdict.get("checked_at") else None]
             signs = f"{LEVELS[level]}: " + ", ".join(sign["text"] for sign in found["signs"][:3]) + (f", and {len(found['signs']) - 3} more" if len(found["signs"]) > 3 else "") + "." if level != "none" else None
             rows.append({"name": skill["name"], "title": skill["name"], "detail": " ".join(filter(None, notes + [signs if level == "minor" else None])) or None,
                          "alert": signs if level in ("serious", "look") else None, "grave": level == "serious", "attention": level in ("serious", "look"),
@@ -1071,7 +1165,8 @@ class Flow:
         count = {level: sum(1 for _, found in skills if found["level"] == level) for level in scan.RANK}
         parts = [f"{count['serious']} serious" if count["serious"] else "nothing serious", f"{count['look']} worth a look" if count["look"] else None,
                  f"{count['minor']} with a minor remark" if count["minor"] else None, f"{count['none']} without any sign" if count["none"] else None]
-        apart = " Plugins are not included." if origin.plugins() else ""
+        copies = [c["name"] for c in registry.listing(self._project(), check=False)["separate_copies"]]
+        apart = (" Plugins are not included." if origin.plugins() else "") + (f" Not looked at: separate copies that another app has of {', '.join(copies)}." if copies else "")
         result = f"The automatic check has just looked through {_plural(len(rows), 'skill')}: {', '.join(filter(None, parts))}.{apart}"
 
         def react(answer):
@@ -1087,8 +1182,8 @@ class Flow:
         return {"title": "Scan for threats", "options": [{"type": "text", "id": "link", "label": "Check something new, without installing it", "hint": "GitHub link, owner/name, or a folder",
                                                           "button": {"id": "scan", "label": "Scan"}, "empty": "Paste a link or a folder first."}],
                 "after": ([{"type": "heading", "text": "Already installed"}, {"type": "text", "text": result}] + self._find(rows, "Search skills") + [{"type": "rows", "items": rows}] if rows else []) +
-                         [{"type": "note", "text": "The automatic check is free and searches for known patterns. A sign is a reason to look, not proof of a threat. Read with Claude opens the files and judges them; "
-                                                   "that can take several minutes and counts towards your Claude usage. Skill Manager leaves itself out, because it contains the patterns it searches for."}],
+                         [{"type": "note", "text": "The automatic check is free and searches for known patterns. A sign is a reason to look, not proof of a threat. " + READ["label"] + " opens the files and judges them; "
+                                                   f"that can take several minutes and counts towards your {READER} usage." + " Skill Manager leaves itself out, because it contains the patterns it searches for."}],
                 "buttons": [DONE]}, react
 
     def _show_signs(self, name: str):
@@ -1100,13 +1195,13 @@ class Flow:
                 return f"{name} is no longer installed."
             found = scan.quick(str(skill["folder"]))
             level, read = found["level"], skill["verdict"].get("level")
-            advice = {"serious": ("danger", "Do not use this skill until it has been read", "Switch it off, or let Claude read it now. Signs like these are common in harmful software, but there can be an honest reason."),
-                      "look": ("caution", "Let Claude read this skill before you rely on it", "The check found something that is fine in some skills and not in others. The lines are below."),
+            advice = {"serious": ("danger", "Do not use this skill until it has been read", "Switch it off, or have it read now. Signs like these are common in harmful software, but there can be an honest reason."),
+                      "look": ("caution", "Have this skill read before you rely on it", "The check found something that is fine in some skills and not in others. The lines are below."),
                       "minor": ("safe", "Probably nothing to do", "Only the guide text mentions this; no program in the skill does it. If the lines below fit what the skill is for, you can leave it."),
                       "none": ("safe", "No warning signs", "The automatic check found nothing. It only knows common patterns.")}[level]
             blocks = [{"type": "verdict", "level": advice[0], "label": advice[1], "text": advice[2]}]
             if read in SHORT:
-                blocks.append({"type": "text", "text": f"Claude read it on {day(skill['verdict'].get('checked_at'))} and found: {SHORT[read]}. {skill['verdict'].get('summary') or ''}".strip()})
+                blocks.append({"type": "text", "text": f"It was read on {day(skill['verdict'].get('checked_at'))}: {SHORT[read]}. {skill['verdict'].get('summary') or ''}".strip()})
             blocks.append({"type": "findings", "items": [
                 {"level": {"serious": "high", "look": "medium", "minor": "low"}[sign["level"]], "title": f"{LEVELS[sign['level']]}: {sign['text']}", "detail": sign["why"], "lines": sign["places"],
                  "more": f"and {_plural(sign['more'], 'more place')}" if sign["more"] > 0 else None} for sign in found["signs"]]})
@@ -1123,7 +1218,7 @@ class Flow:
                 return ""
 
     def _page_context(self):
-        skills = [(s, scan.context(str(s["folder"]), s["name"])) for s in self._skills()]
+        skills = [(s, scan.context(str(s["folder"]), s["name"])) for s in self._skills() if not s["on"] or s["claude"]]
         skills = sorted(((s, u if s["on"] else {**u, "always": 0}) for s, u in skills), key=lambda x: (-x[1]["always"], -x[1]["used"], x[0]["name"]))
         total, most = sum(u["always"] for _, u in skills), max([u["always"] for _, u in skills] or [1])
         part = 100 * total / SESSION
@@ -1224,17 +1319,17 @@ class Flow:
 
     def _page_help(self):
         return {"title": "Help", "buttons": [DONE], "blocks": [
-            {"type": "text", "text": "Type these in Claude after /skill-manager. Without a command, this window opens."},
+            {"type": "text", "text": "Type these after /skill-manager in Claude, or after $skill-manager in Codex. Without a command, this window opens."},
             {"type": "facts", "items": [[c, w] for c, w in HELP]}]}, lambda answer: ""
 
 
 HELP = [("install LINK", "Download, check, and install after your approval"), ("scan LINK", "Check only"), ("scan", "Look for threats in all installed skills"), ("test LINK", "Try it in a sandbox"),
-        ("list", "Everything installed"), ("info NAME", "Where one item came from, and its last report"), ("update NAME", "Look for a newer version and check it"),
+        ("list", "Everything installed, and in which apps"), ("info NAME", "Where one item came from, and its last report"), ("update NAME", "Look for a newer version and check it"),
         ("check NAME", "Check an installed item again"), ("disable NAME", "Switch it off without deleting it"), ("enable NAME", "Switch it on again"),
         ("uninstall NAME", "Remove it, with or without keeping a copy"), ("restore NAME", "Bring back the kept copy"), ("adopt NAME", "Put a skill on record, so that you are told when its files change"),
         ("context", "How much context each skill uses"), ("downloads", "Stored downloads"), ("rules", "Protect saved passwords and keys, or undo that"), ("history", "What Skill Manager has done")]
 EVENTS = {"install": "Installed {name}", "uninstall": "Uninstalled {name}", "enable": "Switched on {name}", "disable": "Switched off {name}", "restore": "Restored {name}",
-          "adopt": "Put {name} on record", "forget": "Deleted the kept copy of {name}", "scan": "Checked {name}", "fetch": "Downloaded {name}", "record": "Updated the record of {name}",
+          "adopt": "Put {name} on record", "app-on": "Made {name} available in {app}", "app-off": "Took {name} out of {app}", "pack": "Made a ZIP of {name} for {site}", "forget": "Deleted the kept copy of {name}", "scan": "Checked {name}", "fetch": "Downloaded {name}", "record": "Updated the record of {name}",
           "discard-download": "Deleted the download of {name}", "delete-folder": "Deleted the folder {name}", "rules-apply": "Added {added} protection rules", "rules-undo": "Removed {removed} protection rules",
           "sandbox-create": "Prepared a sandbox", "sandbox-run": "Ran a program in a sandbox", "sandbox-destroy": "Removed a sandbox", "run-clean": "Ran an approved command"}
 
@@ -1242,6 +1337,13 @@ EVENTS = {"install": "Installed {name}", "uninstall": "Uninstalled {name}", "ena
 def _short(path: str) -> str:
     """The name a person knows a folder by: without where it is, and without the time that is added to a download."""
     return re.sub(r"-\d{8}-\d{6}.*$", "", re.split(r"[\\/]", str(path).rstrip("\\/"))[-1])
+
+
+def _own_copies(name: str) -> str:
+    """A reminder about copies that Skill Manager does not manage under this name, as a sentence."""
+    item = (registry.load()["items"].get(name) or {})
+    own = [app for app, state in apps.states(name, registry._present(item)).items() if state == "own"] if item.get("kind") == "skill" and item.get("scope") != "project" else []
+    return f" {apps.names(own)} still {'has' if len(own) == 1 else 'have'} a separate copy." if own else ""
 
 
 def _event(event: dict) -> str:
@@ -1296,7 +1398,8 @@ def _chat(command: str, name: str | None, purge: bool = False) -> dict:
     if command == "list":
         data = registry.listing(Flow()._project())
         return {"ok": True, "note": None if data["tracked"] or data["not_tracked"] else "Nothing is installed.", "tracked": [{k: v for k, v in row.items() if k in ("name", "kind", "state", "installed", "verdict", "problem", "scope") and v} for row in data["tracked"]],
-                "not_tracked": [s["name"] for s in data["not_tracked"]], "made_by": _makers(data), "downloads": [r["folder"] for r in fetch.downloads()],
+                "not_tracked": [s["name"] for s in data["not_tracked"]], "apps_on_this_computer": apps.available(),
+                "available_in": {s["name"]: [app for app, state in apps.states(s["name"], s["folder"]).items() if state != "off"] if s["on"] else [] for s in Flow()._skills()}, "made_by": _makers(data), "downloads": [r["folder"] for r in fetch.downloads()],
                 "restorable": list(registry.load().get("removed") or {})}
     if command == "downloads":
         return {"ok": True, "downloads": [{k: r.get(k) for k in ("folder", "url", "downloaded_at", "files")} for r in fetch.downloads()]}
@@ -1310,7 +1413,7 @@ def _chat(command: str, name: str | None, purge: bool = False) -> dict:
                                               for s, found in ((s, scan.quick(str(s["folder"]))) for s in Flow()._skills() if s["folder"].resolve() != HERE) if found["signs"]},
                 "note": "Automatic check only: patterns, not verdicts. Many are false alarms; minor means that only the guide text mentions it. Skills without signs are left out. To judge one, run: go check NAME."}
     if command == "context":
-        return {"ok": True, "tokens_estimated": {s["name"]: scan.context(str(s["folder"]), s["name"]) for s in Flow()._skills()}, "note": "always: in every session; used: added when the skill is used; extra: further files, if opened."}
+        return {"ok": True, "tokens_estimated": {s["name"]: scan.context(str(s["folder"]), s["name"]) for s in Flow()._skills() if not s["on"] or s["claude"]}, "note": "always: in every session; used: added when the skill is used; extra: further files, if opened."}
     if command == "help":
         return {"ok": True, "commands": dict(HELP)}
     if not registry.look(name, Flow()._project())["ok"]:

@@ -166,11 +166,33 @@ def sha256_file(path: Path) -> str:
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", "dist-electron"}
 
 
+def is_link(path) -> bool:
+    """A link to another place: a symbolic link, or a junction on Windows (which Python does not count as a link)."""
+    if os.path.islink(path):
+        return True
+    if not IS_WINDOWS:
+        return False
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == 0xA0000003      # junction; os.path.isjunction needs Python 3.12
+    except OSError:
+        return False
+
+
+def unlink(path: Path) -> None:
+    """Remove a link and never what it leads to. On Windows a link to a folder is removed like an empty folder."""
+    if not is_link(path):
+        raise OSError(f"{path} is not a link")
+    try:
+        os.unlink(path)
+    except OSError:
+        os.rmdir(path)
+
+
 def walk_files(root: Path, skip_dirs=SKIP_DIRS):
     """Yield (relative posix path, absolute Path) for regular files. Never follows links."""
     root = Path(root)
     for current, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not os.path.islink(os.path.join(current, d)))
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link(os.path.join(current, d)))
         for name in sorted(files):
             full = Path(current) / name
             if full.is_symlink() or not full.is_file():
@@ -251,7 +273,7 @@ def run(cmd, timeout=120, env=None, cwd=None, input_text=None):
 
 # Shared folders in the home folder that belong to other tools or hold logins. Never deleted from here.
 _SHARED_HOME_NAMES = {
-    ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".config", ".local", ".cache", ".claude", ".codex", ".gemini",
+    ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".config", ".local", ".cache", ".claude", ".codex", ".gemini", ".agents",
     ".cursor", ".vscode", ".vscode-server", ".npm", ".nvm", ".cargo", ".rustup", ".conda", ".pyenv", ".ollama", ".git",
     ".gitconfig", ".bashrc", ".zshrc", ".profile", ".bash_profile", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
     ".password-store", ".mozilla", ".thunderbird", ".wslconfig", ".android", ".gradle", ".m2", ".dotnet", ".nuget",
@@ -290,9 +312,12 @@ _SHARED_VENDOR_NAMES = {
 }
 
 
+SKILL_FOLDERS = ((".claude", "skills"), (".agents", "skills"), (".gemini", "config", "skills"))
+
+
 def safe_delete_target(path: Path) -> bool:
     """Decide whether skill-manager may delete this path. Deliberately narrow. Allowed:
-      - one installed skill (a folder inside a .claude/skills folder), or something inside it
+      - one installed skill (a folder inside the skills folder of Claude, Codex or Antigravity), or something inside it
       - items inside skill-manager's own records folder (downloaded copies, reports, trash, backups)
       - a tool's own data folder in the usual places (AppData, ~/.config, ~/.local/share, ~/.cache, a hidden
         folder of its own directly in the home folder)
@@ -321,9 +346,12 @@ def safe_delete_target(path: Path) -> bool:
         return False
     if _inside(resolved, records):
         return len(resolved.relative_to(records).parts) >= 2
-    parts = resolved.parts
-    if any(parts[i] == ".claude" and parts[i + 1] == "skills" for i in range(len(parts) - 2)):
-        return True                                       # one skill, or something inside it
+    for folder in SKILL_FOLDERS:
+        size = len(folder)
+        if resolved.parts[-size:] == folder:
+            return False                                  # the skills folder of an app
+        if any(resolved.parts[i:i + size] == folder for i in range(len(resolved.parts) - size)):
+            return True                                   # one skill, or something inside it
     if _inside(resolved, temp):
         return len(resolved.relative_to(temp).parts) >= 2
     if not _inside(resolved, home):
@@ -346,9 +374,11 @@ def remove_path(path: Path) -> None:
             func(target)
         except OSError:
             pass
-    if path.is_dir() and not path.is_symlink():
+    if is_link(path):
+        unlink(path)
+    elif path.is_dir():
         shutil.rmtree(path, onerror=on_error)
-    elif path.exists() or path.is_symlink():
+    elif path.exists():
         path.unlink()
 
 

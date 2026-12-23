@@ -7,7 +7,8 @@
   python sm.py scan <path> [--name N] [--budget 420] [--no-scanner] [--full]
   python sm.py go [install|scan|test|update|check|uninstall|list|...] [LINK or NAME]     whole commands, in the window
   python sm.py go report --session ID --file judgement.json | go say --file screen.json | go cancel --session ID
-  python sm.py place --session ID --verdict V --reason TEXT [--part NAME] [--scope global|project] [--replace] [--yes]
+  python sm.py place --session ID --verdict V --reason TEXT [--part NAME] [--scope global|project] [--apps claude,codex] [--replace] [--yes]
+  python sm.py share N --app claude|codex|antigravity [--off] | pack N --for gemini|chatgpt|claude
   python sm.py record --name N --json file.json
   python sm.py list [--project P] | info N | adopt N | enable N | disable N | restore N | history
   python sm.py remove N [--purge] [--yes] | leftovers N | delete-folder PATH [--yes]
@@ -27,9 +28,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
+if "--from" in sys.argv[1:-1]:                            # which app runs this; read before the screens are made
+    _at = sys.argv.index("--from")
+    if "--" not in sys.argv[:_at]:
+        os.environ["SKILL_MANAGER_ASSISTANT"] = sys.argv[_at + 1].lower()
+        del sys.argv[_at:_at + 2]
 
+import apps  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 import flow  # noqa: E402
+import pack  # noqa: E402
 import registry  # noqa: E402
 import rules as rules_mod  # noqa: E402
 import sandbox as sandbox_mod  # noqa: E402
@@ -119,7 +127,7 @@ def place(a) -> dict:
     details = {"source": {"url": session.get("url"), "ref": session.get("ref"), "commit": session.get("commit"), "subpath": part["path"] if part["path"] != "." else None},
                "verdict": {"level": a.verdict, "summary": a.reason, "checked_at": now()}, "quarantine": session.get("download"), "reports": session.get("reports")}
     return registry.place(str(Path(session["root"]) / part["path"]), a.name or part["name"], a.scope, a.project or session.get("project"),
-                          a.replace or bool(session.get("replaces")), details, a.yes)
+                          a.replace or bool(session.get("replaces")), details, a.yes, [x.strip().lower() for x in a.apps.split(",")] if a.apps else None)
 
 
 def main() -> None:
@@ -140,12 +148,14 @@ def main() -> None:
     p.add_argument("--no-ui", action="store_true"); p.add_argument("--purge", action="store_true"); p.add_argument("--file"); p.add_argument("--session")
     p = sub.add_parser("place"); p.add_argument("--session", required=True); p.add_argument("--part"); p.add_argument("--name"); p.add_argument("--verdict", choices=list(flow.VERDICT), required=True)
     p.add_argument("--reason", default=""); p.add_argument("--scope", choices=["global", "project"], default="global"); p.add_argument("--project")
-    p.add_argument("--replace", action="store_true"); p.add_argument("--yes", action="store_true")
+    p.add_argument("--replace", action="store_true"); p.add_argument("--yes", action="store_true"); p.add_argument("--apps", help="for example claude,codex")
     p = sub.add_parser("record"); p.add_argument("--name", required=True); p.add_argument("--json", dest="json_file", required=True)
     p = sub.add_parser("list"); p.add_argument("--project")
     for name in ("info", "enable", "disable", "restore", "leftovers"):
         p = sub.add_parser(name); p.add_argument("name")
     p = sub.add_parser("adopt"); p.add_argument("name"); p.add_argument("--scope", choices=["global", "project"], default="global"); p.add_argument("--project")
+    p = sub.add_parser("share"); p.add_argument("name"); p.add_argument("--app", choices=list(apps.APPS), required=True); p.add_argument("--off", action="store_true")
+    p = sub.add_parser("pack"); p.add_argument("name"); p.add_argument("--for", dest="site", choices=list(pack.SITES), required=True)
     p = sub.add_parser("remove"); p.add_argument("name"); p.add_argument("--purge", action="store_true"); p.add_argument("--yes", action="store_true")
     p = sub.add_parser("delete-folder"); p.add_argument("path"); p.add_argument("--yes", action="store_true")
     p = sub.add_parser("history"); p.add_argument("-n", type=int, default=30)
@@ -201,6 +211,14 @@ def dispatch(a, command: list) -> dict:
         result = registry.set_state(a.name, True)
     elif c == "disable":
         result = registry.set_state(a.name, False)
+    elif c == "share":
+        found = registry.known(a.name)
+        result = registry.set_app(found["name"], a.app, not a.off) if found["ok"] else found
+        if found["ok"] and found["new"] and not result["ok"]:
+            registry.release(found["name"])
+    elif c == "pack":
+        found = registry.look(a.name)
+        result = pack.make(registry._present(found["item"]), found["item"]["name"], a.site) if found["ok"] else found
     elif c == "restore":
         result = registry.restore(a.name)
     elif c == "leftovers":

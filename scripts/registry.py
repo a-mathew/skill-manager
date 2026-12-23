@@ -11,7 +11,8 @@ import re
 import shutil
 from pathlib import Path
 
-from _common import (day, claude_dir, data_home, ensure, history, manifest, now, read_json, read_json_strict, remove_path,
+import apps
+from _common import (day, claude_dir, data_home, ensure, history, is_link, manifest, now, read_json, read_json_strict, remove_path,
                      safe_delete_target, skills_dir, slug, stamp, walk_files, within, write_json)
 
 
@@ -57,17 +58,32 @@ def _present(item: dict) -> Path:
 
 
 def place(source: str, name: str | None = None, scope: str = "global", project: str | None = None,
-          replace: bool = False, details: dict | None = None, yes: bool = False) -> dict:
-    """Install a Claude skill: copy its folder into the skills folder and record every file.
+          replace: bool = False, details: dict | None = None, yes: bool = False, use_in: list | None = None) -> dict:
+    """Install a skill: copy its folder into the skills folder and record every file. use_in: the apps that get it.
     Copying a skill runs none of its code."""
     src = Path(source)
     if not (src / "SKILL.md").is_file():
         return {"ok": False, "error": f"No SKILL.md in {src}. Only a skill folder can be installed this way."}
     name = slug(name or src.name)
-    target_root = skills_dir(scope, project)
-    target = target_root / name
     data = load()
     previous = data["items"].get(name) or {}
+    if use_in is not None and scope == "global" and not [app for app in use_in if app in apps.APPS]:
+        return {"ok": False, "error": "Choose at least one app."}
+    if previous and replace and previous.get("scope") == scope == "global" and previous.get("kind") == "skill":
+        target = Path(previous["location"])                   # an update stays where it is, and so do the links to it
+    elif scope == "global":
+        target = apps.best_place(name, use_in or ["claude"])
+        there = next((apps.folder(app) / name for app in use_in or ["claude"] if apps.state(app, name, target) != "off"), None)
+        if there and there.exists():                          # present, but not on record: that one is meant
+            target = there
+    else:
+        target = skills_dir(scope, project) / name
+    if is_link(target):
+        real = apps.origin_of(target)
+        if real == target and target.exists():
+            return {"ok": False, "error": f"{target} is a link to {target.resolve()}. Skill Manager does not replace what lies behind such a link."}
+        target = real
+    target_root = target.parent
     if previous and previous.get("kind", "skill") != "skill":
         return {"ok": False, "error": f"'{name}' is already the name of an installed {previous['kind']}. Choose another name."}
     # One name, one record: a copy kept elsewhere (another project, all projects, or switched off) counts as well.
@@ -83,6 +99,8 @@ def place(source: str, name: str | None = None, scope: str = "global", project: 
                 "replaces": [str(place_) for place_ in present], "runs_during_install": "nothing",
                 "note": "Nothing has been installed. Show this to the user and run again with --yes if they agree."}
     ensure(target_root)
+    if is_link(target) and not target.exists():               # left over, and leads nowhere
+        remove_path(target)
     # Copy next to the skills folder first and switch over in one move, so that an interruption never
     # leaves half a skill behind or loses the version that was there.
     staging = ensure(data_home() / "tmp") / f"placing-{name}-{stamp()}"
@@ -112,16 +130,27 @@ def place(source: str, name: str | None = None, scope: str = "global", project: 
         "manifest": manifest(target), "sandbox": details.get("sandbox"),
         "rules": details.get("rules") or [], "extra_paths": details.get("extra_paths") or [],
         "commands_run": [], "quarantine": details.get("quarantine"), "reports": details.get("reports") or [],
+        "apps": previous.get("apps"),
         "previous_versions": (previous.get("previous_versions") or []) +
                              [{"commit": (previous.get("source") or {}).get("commit"), "replaced_at": now(), "was_in": str(old),
                                "backup": str(backup), "quarantine": previous.get("quarantine"), "reports": previous.get("reports")} for backup, old in moved],
     }
+    problems = []
+    if scope == "global":
+        for app in use_in if use_in is not None else (previous.get("apps") or []):
+            try:
+                apps.connect(app, name, target)
+            except OSError as error:
+                problems.append(f"{apps.APPS[app]}: {error}")
+            if apps.state(app, name, target) == "own":
+                problems.append(f"{apps.APPS[app]} has its own, separate copy")
+        item["apps"] = apps.using(name, target)
     data["items"][name] = item
     save(data)
     history("install", name=name, kind="skill", location=str(target), commit=item["source"].get("commit"))
     return {"ok": True, "done": True, "name": name, "location": str(target), "files": copied,
             "backup_of_previous": str(moved[0][0]) if moved else None,
-            "note": "It appears in new Claude sessions."}
+            "available_in": item["apps"], "not_available_in": problems or None, "note": "It appears in new sessions."}
 
 
 def record(name: str, fields: dict) -> dict:
@@ -170,15 +199,24 @@ def listing(project: str | None = None, check: bool = True) -> dict:
                     f"{len(diff[kind])} {kind}" for kind in ("changed", "added", "removed") if diff[kind])
         rows.append(row)
     known = {Path(item.get("location") or "").resolve() for item in data["items"].values() if item.get("location")}
-    untracked = []
-    roots = [("global", skills_dir())] + ([("project", skills_dir("project", project))] if project else [])
+    named = {name.lower() for name, item in data["items"].items() if item.get("scope") != "project"}
+    untracked, copies = [], []
+    roots = [("global", apps.folder(app)) for app in apps.APPS] + ([("project", skills_dir("project", project))] if project else [])
     for scope, root in roots:
         if not root.is_dir():
             continue
         for folder in sorted(root.iterdir()):
-            if folder.is_dir() and (folder / "SKILL.md").is_file() and folder.resolve() not in known:
-                untracked.append({"name": folder.name, "scope": scope, "location": str(folder)})
-    return {"ok": True, "tracked": rows, "not_tracked": untracked, "records_file": str(_path()),
+            if not folder.is_dir() or not (folder / "SKILL.md").is_file() or folder.resolve() in known:
+                continue
+            known.add(folder.resolve())
+            entry = {"name": folder.name, "scope": scope, "location": str(apps.origin_of(folder))}
+            if scope == "global" and root != skills_dir() and folder.name.lower() in named:
+                copies.append(entry)                          # another app's own copy of a skill that is already listed
+                continue
+            untracked.append(entry)
+            if scope == "global":
+                named.add(folder.name.lower())
+    return {"ok": True, "tracked": rows, "not_tracked": untracked, "separate_copies": copies, "records_file": str(_path()),
             "note": "Skills under not_tracked were installed some other way. They can be checked, switched off and uninstalled like the others."}
 
 
@@ -193,10 +231,10 @@ def info(name: str) -> dict:
 
 def _on_disk(name: str, scope: str = "global", project: str | None = None) -> Path | None:
     """The folder of an installed skill, whatever its spelling. Only folders directly inside the skills folder count."""
-    root = skills_dir(scope, project)
-    for folder in root.iterdir() if root.is_dir() else ():
-        if folder.name.lower() == name.lower() and (folder / "SKILL.md").is_file():
-            return folder
+    for root in [apps.folder(app) for app in apps.APPS] if scope == "global" else [skills_dir(scope, project)]:
+        for folder in root.iterdir() if root.is_dir() else ():
+            if folder.name.lower() == name.lower() and (folder / "SKILL.md").is_file():
+                return apps.origin_of(folder)
     return None
 
 
@@ -212,7 +250,7 @@ def adopt(name: str, scope: str = "global", project: str | None = None, quiet: b
     """Put a skill on record that was not installed by skill-manager. quiet: as part of another action, so no history line."""
     folder = _on_disk(name, scope, project)
     if not folder:
-        return {"ok": False, "error": f"No skill called '{name}' in {skills_dir(scope, project)}."}
+        return {"ok": False, "error": f"There is no installed skill called '{name}'."}
     data = load()
     if _find(data, folder.name):
         return {"ok": False, "error": f"'{folder.name}' is already on record."}
@@ -269,29 +307,137 @@ def set_state(name: str, enabled: bool) -> dict:
         return {"ok": False, "error": "Only skills can be switched off this way."}
     parked = ensure(data_home() / "disabled") / key
     home = Path(item["location"])
+    shared = item.get("scope") != "project"
+    problems = []
     if enabled:
         if item.get("state") == "enabled":
             return {"ok": True, "name": key, "state": "enabled", "unchanged": True, "note": "Already on."}
         if not parked.is_dir():
             return {"ok": False, "error": f"The parked copy is missing at {parked}."}
-        if home.exists():
+        if home.exists() or is_link(home):
             return {"ok": False, "error": f"Something already exists at {home}."}
         ensure(home.parent)
         shutil.move(str(parked), str(home))
         item["state"] = "enabled"
+        for app in (item.get("apps") or []) if shared else ():
+            try:
+                apps.connect(app, key, home)
+            except OSError as error:
+                problems.append(f"{apps.APPS[app]}: {error}")
     else:
         if item.get("state") == "disabled":
             return {"ok": True, "name": key, "state": "disabled", "unchanged": True, "note": "Already off."}
         if not home.is_dir():
             return {"ok": False, "error": f"The skill folder is missing at {home}."}
+        if shared:
+            item["apps"] = apps.using(key, home)
         if parked.exists():
             remove_path(parked)
+        real = home.resolve()
         shutil.move(str(home), str(parked))
         item["state"] = "disabled"
+        problems = _disconnect_all(item, key, real)
     save(data)
     history("enable" if enabled else "disable", name=key)
-    return {"ok": True, "name": key, "state": item["state"],
-            "note": "Takes effect in new Claude sessions."}
+    return {"ok": True, "name": key, "state": item["state"], "available_in": item.get("apps") if enabled else [], "problems": problems or None,
+            "note": "Takes effect in new sessions."}
+
+
+def _disconnect_all(item: dict, key: str, home: Path) -> list:
+    """Take the links and entries of a skill away after its files have left. Returns what did not work."""
+    problems = []
+    for app in apps.APPS if item.get("scope") != "project" else ():
+        try:
+            apps.disconnect(app, key, home)
+        except OSError as error:
+            problems.append(f"{apps.APPS[app]}: {error}")
+    return problems
+
+
+def set_app(name: str, app: str, on: bool) -> dict:
+    """Make a skill available in one app, or take it out of that app. The files exist once and are never copied.
+    When the app whose folder holds them is switched off, they move to the folder of the next app that is still on."""
+    data = load()
+    key = _find(data, name)
+    if not key:
+        return {"ok": False, "error": f"Nothing recorded under '{name}'."}
+    if app not in apps.APPS:
+        return {"ok": False, "error": f"The app must be one of: {', '.join(apps.APPS)}."}
+    item, label = data["items"][key], apps.APPS[app]
+    if item.get("kind") != "skill" or item.get("scope") == "project":
+        return {"ok": False, "error": f"{key} cannot be shared between apps. Only a skill that is installed for all projects can."}
+    home, done = Path(item["location"]), {"ok": True, "name": key, "app": app}
+    if item.get("state") == "disabled":
+        if not on:
+            return {**done, "available_in": [], "unchanged": True}
+        if not apps.holder(home):
+            return {"ok": False, "error": "Switch the skill on first."}
+        before = {k: item.get(k) for k in ("location", "apps")}
+        item.update(location=str(apps.best_place(key, [app])), apps=[app])
+        save(data)
+        outcome = set_state(key, True)
+        if not outcome["ok"]:
+            item.update(before)
+            save(data)
+            return outcome
+        return {**done, "available_in": [app]}
+    if not home.is_dir():
+        return {"ok": False, "error": f"The skill folder is missing at {home}."}
+    here = apps.state(app, key, home)
+    if here == "own":
+        return {"ok": False, "error": f"{label} has its own, separate copy of {key}. It is left alone."}
+    using = apps.using(key, home)
+    if on == (here != "off"):
+        return {**done, "available_in": using, "unchanged": True}
+    wanted = [a for a in apps.APPS if a in using and a != app or on and a == app]
+    if home.resolve() == Path(__file__).resolve().parent.parent and not (wanted and apps.may_stay(home, wanted)):
+        return {"ok": False, "error": f"Skill Manager itself is stored with {label}, so it stays on there."}
+    if not wanted:
+        outcome = set_state(key, False)
+        return {**done, "available_in": []} if outcome["ok"] else outcome
+    try:
+        item["location"] = str(_arrange(key, home, using, wanted))
+    except OSError as error:
+        return {"ok": False, "error": f"That did not work ({error}). {key} is available in {apps.names(apps.using(key, home))}, as before."}
+    item["apps"] = apps.using(key, Path(item["location"]))
+    save(data)
+    history("app-on" if on else "app-off", name=key, app=label)
+    return {**done, "available_in": item["apps"], "location": item["location"], "note": "Takes effect in new sessions."}
+
+
+def _arrange(key: str, home: Path, using: list, wanted: list) -> Path:
+    """Make a skill available in exactly these apps. Moves the files only when they cannot stay. All of it, or nothing."""
+    target = home if apps.may_stay(home, wanted) else apps.best_place(key, wanted)
+    moved = False
+    try:
+        if target != home:
+            for app in using:
+                apps.disconnect(app, key, home)
+            if target.exists():
+                raise OSError(f"something already exists at {target}")
+            ensure(target.parent)
+            os.rename(home, target)
+            moved = True
+        for app in apps.APPS:
+            now_ = apps.state(app, key, target)
+            if app in wanted and now_ == "off":
+                apps.connect(app, key, target)
+            elif app not in wanted and now_ == "on":
+                apps.disconnect(app, key, target)
+        if set(apps.using(key, target)) != set(wanted):
+            raise OSError("the apps did not take the change")
+    except OSError:
+        if moved:
+            for app in apps.APPS:
+                apps.disconnect(app, key, target)
+            os.rename(target, home)
+        for app in using:
+            apps.connect(app, key, home)
+        for app in apps.APPS:
+            if app not in using and apps.state(app, key, home) == "on":
+                apps.disconnect(app, key, home)
+        raise
+    return target
 
 
 def leftovers(name: str) -> list:
@@ -395,8 +541,9 @@ def remove(name: str, purge: bool = False, yes: bool = False, keep_copy: bool = 
     possible = leftovers(key)
     recorded = {s["path"] for s in steps}
     possible = [p for p in possible if p not in recorded]
+    using = apps.using(key, location) if location and location.is_dir() and item.get("kind") == "skill" and item.get("scope") != "project" else item.get("apps")
     summary = {
-        "ok": True, "name": key, "kind": item.get("kind"), "purge": purge, "will_remove": steps,
+        "ok": True, "available_in": using, "name": key, "kind": item.get("kind"), "purge": purge, "will_remove": steps,
         "refused": refused, "sandbox": item.get("sandbox"),
         "changed_since_install": changes if changes and (changes.get("added") or changes.get("changed")) else None,
         "possible_leftovers": possible,
@@ -410,6 +557,7 @@ def remove(name: str, purge: bool = False, yes: bool = False, keep_copy: bool = 
             summary["note"] += " The sandbox is removed separately with: sandbox destroy."
         return summary
     removed, failed = [], []
+    real = location.resolve() if location else None
     for step in steps:
         target = Path(step["path"])
         try:
@@ -422,6 +570,9 @@ def remove(name: str, purge: bool = False, yes: bool = False, keep_copy: bool = 
             removed.append(step["path"])
         except OSError as error:
             failed.append({"path": step["path"], "error": str(error)})
+    if not failed and location and item.get("kind") == "skill":
+        failed += [{"path": problem.split(":")[0], "error": problem} for problem in _disconnect_all(item, key, real)]
+        item["apps"] = using
     if not failed:
         trash_copy = summary.get("trash_copy")
         if trash_copy:
@@ -496,13 +647,19 @@ def restore(name: str) -> dict:
     trash, home = Path(item.get("trash_copy", "")), Path(item["location"])
     if not trash.is_dir():
         return {"ok": False, "error": "The trash copy is no longer there."}
-    if home.exists():
+    if home.exists() or is_link(home):
         return {"ok": False, "error": f"Something already exists at {home}."}
     ensure(home.parent)
     shutil.move(str(trash), str(home))
     item.pop("trash_copy", None)
     item.pop("removed_at", None)
     item["state"] = "enabled"
+    if item.get("kind") == "skill" and item.get("scope") != "project":
+        for app in item.get("apps") or []:
+            try:
+                apps.connect(app, key, home)
+            except OSError:
+                pass                                          # the list shows where it is available
     data["items"][key] = item
     del gone[key]
     save(data)

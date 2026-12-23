@@ -14,7 +14,8 @@
     --glow: inset 0 1px 1px rgba(255,255,255,.75), inset 0 0 26px rgba(255,255,255,.28);
     --blue: #0862d0; --blue-top: #2180f3; --mark: #0a66d8; --red-fill: #c42b27; --red-top: #de4a45; --green: #0c5a24; --amber: #6e3f00; --red: #981713;
     --sky-a: #4d97b8; --sky-b: #a5d0d3; --sky-c: #ffd3a0; --sun: #fff3da; --h1: #8fbcc0; --h2: #5fa0aa; --h3: #478d9b; --h4: #3a7887;
-    --cast: 0 30px 70px rgba(8,40,52,.38), 0 6px 18px rgba(8,40,52,.20);
+    --cast: 0 30px 70px rgba(8,40,52,.38), 0 6px 18px rgba(8,40,52,.20); --ring: rgba(255,255,255,.85);
+    --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.500 6.300l2.400 2.300 4.600-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -25,7 +26,8 @@
       --glow: inset 0 1px 1px rgba(255,255,255,.18), inset 0 0 26px rgba(255,255,255,.05);
       --blue: #0f68d8; --blue-top: #2b84f4; --mark: #5aa9ff; --green: #62d68a; --amber: #ffca73; --red: #ffaaa3;
       --sky-a: #0c2130; --sky-b: #24566a; --sky-c: #965833; --sun: #b97f50; --h1: #2c5a68; --h2: #1d4452; --h3: #12303c; --h4: #0a1e27;
-      --cast: 0 32px 80px rgba(0,0,0,.60), 0 6px 18px rgba(0,0,0,.36);
+      --cast: 0 32px 80px rgba(0,0,0,.60), 0 6px 18px rgba(0,0,0,.36); --ring: rgba(12,28,36,.9);
+      --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.500 6.300l2.400 2.300 4.600-5' fill='none' stroke='%23061a24' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     }
   }
   * { box-sizing: border-box; }
@@ -114,6 +116,23 @@
   .find button { min-width: 0; min-height: 28px; padding: 3px 13px; font-size: 12px; } .find button[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--mark); }
   .share { height: 4px; border-radius: 2px; background: var(--off); margin: 5px 0 2px; overflow: hidden; } .share i { display: block; height: 100%; border-radius: 2px; background: var(--mark); }
   .row > div:last-child { display: flex; gap: 7px; } .row > div:empty { display: none; }
+  /* The symbols of the apps. In colour and with a tick: on. Grey: off. */
+  .logo { width: 18px; height: 18px; flex: none; display: block; }
+  .apps { display: flex; gap: 5px; margin-right: 5px; }
+  .row .app { position: relative; width: 28px; height: 28px; min-height: 0; padding: 0; border-radius: 9px; display: grid; place-items: center; }
+  .app[aria-checked=false] { background: none; box-shadow: inset 0 0 0 1px var(--off); }
+  .app[aria-checked=false] .logo { filter: grayscale(1); opacity: .5; }
+  .row .app[aria-checked=true]::after { content: ""; position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 50%; background: var(--mark) var(--tick) center / 9px no-repeat; box-shadow: 0 0 0 1.5px var(--ring); }
+  .row .app.own::after { background-image: none !important; background-color: #eda52f !important; }
+  .key i { width: 10px; height: 10px; border-radius: 50%; background: #eda52f; }
+  .switches { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+  .switches .app { display: flex; align-items: center; gap: 9px; padding: 6px 9px 6px 11px; border-radius: 12px; }
+  .switches .app i { width: 30px; height: 18px; border-radius: 9px; background: var(--off); position: relative; margin-left: 5px; transition: background .15s; }
+  .switches .app i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); transition: transform .15s; }
+  .switches .app[aria-checked=true] i { background: var(--mark); } .switches .app[aria-checked=true] i::after { transform: translateX(12px); }
+  .key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 12px; font-size: 12px; color: var(--soft); }
+  .key span { display: flex; align-items: center; gap: 6px; color: var(--text); } .key .logo { width: 15px; height: 15px; }
+  .option .named { display: flex; align-items: center; gap: 8px; color: inherit; } .option + .group { margin-top: 14px; }
   .option { display: grid; grid-template-columns: 16px 1fr; gap: 9px; margin: 0 0 11px; max-width: 64ch; }
   .option input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--blue); }
   .option label { min-width: 0; overflow-wrap: anywhere; } .option span { display: block; color: var(--soft); }
@@ -169,6 +188,14 @@
 </style>
 </head>
 <body>
+<!-- The symbols of the apps, drawn for this window to tell them apart. The names and marks belong to their owners. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="app-claude" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#d97757"/><path stroke="#fff" stroke-width="1.700" stroke-linecap="round" fill="none" d="M12 12L12.600 4.300M12 12L16.300 5.500M12 12L19.200 9M12 12L19.700 12.700M12 12L18.300 16.500M12 12L15 19M12 12L11.200 19.700M12 12L7.500 18.300M12 12L4.900 15.300M12 12L4.300 11.500M12 12L5.500 7.700M12 12L8.900 5"/></symbol>
+  <symbol id="app-codex" viewBox="0 0 24 24"><path fill="currentColor" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
+  <linearGradient id="agy" x1="0" y1="0" x2="0" y2="1"><stop offset=".08" stop-color="#ee6a3a"/><stop offset=".26" stop-color="#d9a53c"/><stop offset=".42" stop-color="#58b27a"/><stop offset=".6" stop-color="#3f8ff0"/><stop offset="1" stop-color="#2f7bf6"/></linearGradient>
+  <symbol id="app-antigravity" viewBox="0 0 24 24"><path fill="url(#agy)" d="M12 2.500c2.700 0 4.200 2.300 5.400 6.200 1.400 4.700 2.800 8.300 5 10.600.9 1 .1 2.500-1.200 2.100-3.600-1.100-5-6.900-9.200-6.900s-5.600 5.800-9.200 6.900c-1.300.4-2.100-1.100-1.200-2.100 2.200-2.300 3.600-5.900 5-10.600C7.800 4.800 9.300 2.500 12 2.500z"/></symbol>
+  <symbol id="app-gemini" viewBox="0 0 24 24"><path fill="#3f8ff0" d="M12 1.500c.6 6 4.500 9.900 10.500 10.500-6 .6-9.900 4.500-10.500 10.500C11.400 16.500 7.500 12.600 1.500 12 7.500 11.400 11.400 7.500 12 1.500z"/></symbol>
+</defs></svg>
 <svg class="scene" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2=".3" y2="1"><stop offset="0" stop-color="var(--sky-a)"/><stop offset=".36" stop-color="var(--sky-b)"/><stop offset=".62" stop-color="var(--sky-c)"/></linearGradient>
@@ -193,7 +220,7 @@
 (function () {
   "use strict";
   var query = new URLSearchParams(location.search), token = query.get("t") || "", ownWindow = query.get("w") === "1";
-  var seq = -1, key = -1, sent = false, gone = false, last = {}, asked = null, kept = null;
+  var seq = -1, key = -1, sent = false, gone = false, last = {}, asked = null, kept = null, pressed = "";
   var seeks = {}, seek = {};      // per page: the search, and the row and place in the list to come back to
   var $ = function (id) { return document.getElementById(id); };
   function el(tag, cls, text) {
@@ -235,6 +262,25 @@
     }
     return svg;
   }
+  var LOGOS = { claude: 1, codex: 1, antigravity: 1, gemini: 1 };
+  function logo(app) {
+    var svg = document.createElementNS(SVG, "svg"), use = document.createElementNS(SVG, "use");
+    svg.setAttribute("class", "logo"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+    if (LOGOS[app]) use.setAttribute("href", "#app-" + app); svg.appendChild(use); return svg;
+  }
+  // The switch of one app for one skill. Small, with only the symbol, in the list; with name and slider on the page of a skill.
+  function appSwitch(a, name, title, full) {
+    var btn = el("button", "app" + (a.own ? " own" : "")); btn.type = "button"; btn.dataset.app = a.app; btn.setAttribute("role", "switch"); btn.setAttribute("aria-checked", String(!!a.on));
+    btn.setAttribute("aria-label", title + " in " + a.label); btn.appendChild(logo(a.app));
+    btn.title = a.own ? a.label + " has its own separate copy" : a.fixed ? "Skill Manager itself stays on in " + a.label : a.label + (a.on ? ": on. Press to switch off." : ": off. Press to switch on.");
+    if (full) { btn.appendChild(el("span", null, a.label)); btn.appendChild(el("i")); }
+    btn.addEventListener("click", function () {
+      if (sent || gone) return;
+      if (a.own || a.fixed) return setStatus(btn.title + ".", false);
+      choose(a.id, name);
+    });
+    return btn;
+  }
   var VERDICTS = { safe: "Looks safe to install", caution: "Install only with precautions", danger: "Do not install" };
 
   function block(b) {
@@ -254,6 +300,15 @@
       box.appendChild(icon(level)); box.appendChild(el("b", null, b.label || VERDICTS[level]));
       if (b.text) box.appendChild(rich(el("span"), b.text));
       return box;
+    }
+    if (b.type === "apps") {
+      var set = el("div", "switches"); (b.items || []).forEach(function (a) { set.appendChild(appSwitch(a, b.name, b.name, true)); }); return set;
+    }
+    if (b.type === "apps-key") {
+      var key_ = el("div", "key"); (b.items || []).forEach(function (a) { var one = el("span"); one.appendChild(logo(a.app)); one.appendChild(document.createTextNode(a.label)); key_.appendChild(one); });
+      key_.appendChild(document.createTextNode(b.text));
+      if (b.own) { var dot = el("span"); dot.appendChild(el("i")); dot.appendChild(document.createTextNode(b.own)); key_.appendChild(dot); }
+      return key_;
     }
     if (b.type === "findings") {
       var wrap = el("div", "findings");
@@ -288,6 +343,7 @@
         left.appendChild(el("b", null, r.title)); if (r.about) { var about = el("span", "about", r.about); about.title = r.about; left.appendChild(about); }
         if (r.detail) left.appendChild(el("span", null, r.detail)); if (r.alert) left.appendChild(el("span", r.grave ? "grave" : "alert", r.alert)); if (r.quote) left.appendChild(line(r.quote));
         if (r.share !== undefined) { var share = el("div", "share"), part = el("i"); part.style.width = Math.max(0, Math.min(100, Number(r.share) || 0)) + "%"; share.appendChild(part); left.appendChild(share); }
+        if (r.apps && r.apps.length) { var set = el("div", "apps"); r.apps.forEach(function (a) { set.appendChild(appSwitch(a, r.name, r.title)); }); right.appendChild(set); }
         (r.actions || []).forEach(function (a) {
           var btn = el("button", a.danger ? "danger" : "", a.label); btn.type = "button"; btn.setAttribute("aria-label", a.label + " " + r.title);
           if (a.hint) btn.title = a.hint; btn.addEventListener("click", function () { press(a, r.name); }); right.appendChild(btn);
@@ -322,8 +378,9 @@
     none.hidden = shown > 0; $("found").textContent = shown < all ? shown + " of " + all + " shown" : "";
   }
 
-  function choice(type, id, name, value, on, label, hint) {
-    var row = el("div", "option"), input = el("input"), text = el("label", null, label);
+  function choice(type, id, name, value, on, label, hint, app) {
+    var row = el("div", "option"), input = el("input"), text = el("label", null, app ? null : label);
+    if (app) { var named = el("span", "named"); named.appendChild(logo(app)); named.appendChild(document.createTextNode(label)); text.appendChild(named); }
     input.type = type; input.id = id; input.checked = on; input.dataset.opt = name; if (type === "radio") { input.name = name; input.value = value; }
     text.htmlFor = id; if (hint) text.appendChild(el("span", null, hint));
     row.appendChild(input); row.appendChild(text); return row;
@@ -331,10 +388,11 @@
   function options(list) {
     var wrap = el("div");
     (list || []).forEach(function (o) {
-      if (o.type === "check") wrap.appendChild(choice("checkbox", "o-" + o.id, o.id, null, !!o.value, o.label, o.hint));
+      if (o.group) wrap.appendChild(el("div", "group", o.group));
+      if (o.type === "check") wrap.appendChild(choice("checkbox", "o-" + o.id, o.id, null, !!o.value, o.label, o.hint, o.app));
       else if (o.type === "radio") {
         var group = el("div"); group.setAttribute("role", "radiogroup"); group.setAttribute("aria-label", o.label); group.appendChild(el("div", "group", o.label));
-        (o.choices || []).forEach(function (c, i) { group.appendChild(choice("radio", "o-" + o.id + i, o.id, c.id, o.value === c.id, c.label, c.hint)); });
+        (o.choices || []).forEach(function (c, i) { group.appendChild(choice("radio", "o-" + o.id + i, o.id, c.id, o.value === c.id, c.label, c.hint, c.app)); });
         wrap.appendChild(group);
       } else if (o.type === "text") {
         var field = el("div", "field"), label = el("label", null, o.label), box = el("input");
@@ -383,7 +441,7 @@
 
   function choose(button, row, sure) {
     if (sent || gone) return;
-    sent = true; var values = collect(); lock();
+    sent = true; pressed = button; var values = collect(); lock();
     if (button === "close" || (!row && (last.buttons || []).some(function (b) { return b.id === button && b.leaves; }))) return leave(values, button);
     if (button === "nav") Object.keys(seeks).forEach(function (k) { seeks[k].row = null; }); else if (row) { seek.row = row; seek.top = $("body").scrollTop; }
     setStatus(button === "stop" ? "Pausing" : button === "abort" || button === "cancel" ? "Cancelling" : "One moment", true);
@@ -444,9 +502,10 @@
     setStatus(s.statusText || "", s.status === "working");
     if (sent) lock();
     if (same) document.querySelectorAll("input[type=text][data-opt]").forEach(function (n) { n.value = typed[n.dataset.opt] || ""; });
+    var asApp = /^app:/.test(pressed) ? pressed.slice(4).replace(/[^a-z]/g, "") : "";
     if (fresh) {
-      var text = body.querySelector("input[type=text]"), row = back && [].filter.call(body.querySelectorAll(".row"), function (n) { return n.dataset.name === back && !n.hidden; })[0];
-      (s.status === "ask" && (row && row.querySelector("button") || text || buttons.querySelector(".primary")) || h).focus({ preventScroll: true }); seek.row = null;
+      pressed = ""; var text = body.querySelector("input[type=text]"), row = back && [].filter.call(body.querySelectorAll(".row"), function (n) { return n.dataset.name === back && !n.hidden; })[0];
+      (s.status === "ask" && (row && ((asApp && row.querySelector("[data-app='" + asApp + "']")) || row.querySelector("button")) || text || buttons.querySelector(".primary")) || h).focus({ preventScroll: true }); seek.row = null;
     }
     if (fresh && kept) {
       if (kept.title === s.title && s.refresh) {

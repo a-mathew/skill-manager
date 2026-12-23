@@ -1,10 +1,10 @@
 ---
 name: skill-manager
 description: >-
-  Safely install, check, try out, list, update, switch off and uninstall Claude skills, plugins and other
+  Safely install, check, try out, list, update, share, switch off and uninstall skills for Claude, Codex and Antigravity, plugins and other
   tools that come from GitHub. Use this whenever the user wants to install or try anything from a GitHub
   link or an owner/repo name, asks whether a skill, plugin, repository or tool is safe, wants a project
-  scanned for security problems before using it, wants to see or manage what is installed, wants something
+  scanned for security problems before using it, wants to see or manage what is installed, wants a skill in another app or as a ZIP for the Gemini or ChatGPT website, wants something
   uninstalled or its leftover files cleaned up, asks how much context their skills use, wants to try something in a sandbox, or wants protection
   against keys and passwords leaking, even if they never say "skill-manager". Commands: /skill-manager
   install, scan, test, list, info, update, check, enable, disable, uninstall, restore, adopt, context,
@@ -16,7 +16,7 @@ argument-hint: "[install|scan|test|list|update|uninstall|...] [github link or na
 
 # Skill Manager
 
-A careful installer for things from the internet: Claude skills first of all, also plugins, connectors and
+A careful installer for things from the internet: skills first of all, also plugins, connectors and
 programs. One helper program does the work and shows it to the user in a window. You are needed for the one
 thing a program cannot do: reading the downloaded code and judging it.
 
@@ -37,6 +37,9 @@ They use this because they cannot judge code themselves.
 ## Running it
 
     python "${CLAUDE_SKILL_DIR}/scripts/sm.py" go <command> [name or link] [options]
+
+In Codex or Antigravity instead of Claude, put `--from codex` or `--from antigravity` right after `sm.py`, so that the
+window names the right app. The helper writes to `~/.claude/skill-manager`, which these apps may ask the user to allow.
 
 (`python3` on Linux and macOS, `py` on Windows if `python` is missing. The path is the folder of this file plus `scripts/sm.py`; use that if the
 placeholder was not filled in. If Python 3.10 or newer is missing, say so and stop.) Answers are JSON for
@@ -81,7 +84,7 @@ connector or program: read `references/other-kinds.md` first.
 returns what the user decided; `trial` is there only if a trial was run. If it returns `approved_plan`, carry out those steps and no others.
 
 **5. Close in the chat** with two or three sentences: the verdict and its main reason, what was done, what
-stayed unchecked. A new skill is available in the next Claude session.
+stayed unchecked. A new skill is available in the next session of the apps the user ticked.
 
 If the answer says `cancelled` or `ended`, the user stopped it in the window. Say so in one sentence and do not
 start again by yourself. Cancel deletes the download. Close and Keep store it under Downloads,
@@ -95,9 +98,20 @@ If `window` is false, or `choose` comes back, there is no window (normal on Linu
 A project that is plainly built to cause harm gets the verdict `danger` and is not installed, even on request.
 Anything short of that is the user's decision once they understand the risk.
 
+## Several apps, and websites
+
+The window has a symbol for Claude, Codex and Antigravity next to each skill, and the user switches it there: open it
+with `go list`. A skill is stored once and the apps are pointed to it. If the user asks for it in words ("I want this in Codex
+too"), that is the yes: `sm.py share NAME --app claude|codex|antigravity`, with `--off` to take it out. An app's own
+separate copy of the same name is never changed. A skill whose guide uses things only Claude has may work only partly
+elsewhere; the window says so.
+
+The Gemini, ChatGPT and Claude websites cannot read this computer. `sm.py pack NAME --for gemini|chatgpt|claude` makes a ZIP that the user
+uploads. Pass on its `remarks` and `upload`; never upload it yourself.
+
 ## Protection rules
 
-`go rules` shows them, adds them, and undoes them. They are lines in Claude's settings file that stop Claude
+`go rules` shows them, adds them, and undoes them. They cover Claude only, not Codex or Antigravity: lines in Claude's settings file that stop Claude
 opening saved passwords and keys, and they can be taken back at any time with the Undo button there. Only the user
 presses it. Before explaining what the rules do and do not cover, read `references/leak-rules.md`.
 

@@ -1,8 +1,8 @@
-# Skill Manager for Claude Code
+# Skill Manager for Claude Code, Codex and Antigravity
 
 [![Tests](https://github.com/a-mathew/skill-manager/actions/workflows/test.yml/badge.svg)](https://github.com/a-mathew/skill-manager/actions/workflows/test.yml)
 
-Check a Claude skill before you install it, see everything you have installed, and remove it cleanly.
+Check a skill before you install it, choose which of your apps can use it, and remove it cleanly.
 
 A skill is a set of instructions, often with programs, that Claude follows on your computer. Most people cannot
 judge the code of a skill they find on GitHub. With Skill Manager, Claude reads that code for you, explains in plain
@@ -56,7 +56,23 @@ Type a command, or say what you want in your own words, for example "Is this ski
 
 `LINK` can be a GitHub address, `owner/name`, a folder inside a project, or a folder on your computer.
 
-![The Installed page. Skills are grouped into "From Anthropic", "From others" and "Your own, or maker not stated".](docs/installed.png)
+![The Installed page. Next to each skill are the symbols of Claude, Codex and Antigravity; a tick shows the apps that can use it.](docs/installed.png)
+
+## One skill, several apps
+
+Next to each skill are the symbols of Claude, Codex and Antigravity. Press one to switch the skill on or off in that app.
+
+- A skill is stored once, so an update reaches every app. Claude and Codex are pointed to it with a link, Antigravity
+  with a line in its `~/.gemini/config/skills.json`.
+- Nothing is shared until you press a symbol. A separate copy that an app already has is left alone.
+- Antigravity also reads what is stored directly in the folder of Codex (`~/.agents/skills`), so such skills show as on in
+  both. If you switch one of the two off, Skill Manager moves the files so that only the other app finds them.
+- Some guides use things only Claude has. The window tells you when a skill may work only partly elsewhere.
+
+The websites of Gemini, ChatGPT and Claude cannot read your computer. Under **Details**, **Prepare** makes a ZIP file that
+you upload there yourself, and lists what may not work. Hidden files and key files are left out.
+
+To use Skill Manager itself from Codex, press the Codex symbol next to it, then type `$skill-manager` in Codex.
 
 ## What happens when you install something
 
@@ -93,6 +109,8 @@ Records, reports and downloads stay on your computer in `~/.claude/skill-manager
 ## Limits
 
 - A check lowers the risk. It does not prove that something is safe, and Claude can be wrong.
+- Sharing was tested on Windows with Claude Code, Codex 0.173 and Antigravity 2.37. On macOS and Linux only the automatic
+  tests are run. The ZIP files have not been tried on every website.
 - The protection rules cover Claude's own way of opening files. A program that Claude starts can still open whatever
   your user account can.
 - Plugins are listed, but you switch them on or off and remove them in Claude itself. The scan of installed skills

@@ -4,6 +4,7 @@ Every test works in its own temporary folder. Nothing in the real ~/.claude is r
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import threading
 import time
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +42,7 @@ class Base(unittest.TestCase):
         self.skills = self.claude / "skills"
         self.skills.mkdir(parents=True)
         settings = {"CLAUDE_CONFIG_DIR": str(self.claude), "SKILL_MANAGER_HOME": str(self.home), "SKILL_MANAGER_APP_FOLDER": "",
+                    "SKILL_MANAGER_APPS_HOME": str(self.box / "home"), "SKILL_MANAGER_APPS": "codex,antigravity", "SKILL_MANAGER_EXPORTS": str(self.box / "zips"),
                     "SKILL_MANAGER_NO_BROWSER": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         before = {key: os.environ.get(key) for key in settings}
         os.environ.update(settings)
@@ -88,6 +91,145 @@ class Skills(Base):
         for url, group in (("https://github.com/anthropics/skills", "anthropic"), ("https://github.com/anthropics-official/skills", "others"),
                            ("https://github.com.example.org/anthropics/skills", "others"), ("https://example.org/github.com/anthropics/skills", "others")):
             self.assertEqual(origin.skill(folder, {"url": url})["group"], group, url)
+
+
+class Apps(Base):
+    """One skill in several apps: stored once, and no switch may ever cost a file."""
+
+    def setUp(self):
+        super().setUp()
+        self.codex, self.agy = self.box / "home" / ".agents" / "skills", self.box / "home" / ".gemini" / "config" / "skills"
+        self.list = self.agy.parent / "skills.json"
+
+    def entries(self) -> list:
+        return [Path(e["path"]) for e in json.loads(self.list.read_text(encoding="utf-8"))["entries"]] if self.list.exists() else []
+
+    def share(self, app, *more, name="notes") -> dict:
+        return self.sm("share", name, "--app", app, *more)
+
+    def test_every_order_of_switching_keeps_the_files(self):
+        """Each app on and off in every order, compared with what each app would then find."""
+        import apps
+        import registry
+        real = skill(self.skills, "notes", body="Kept.")
+        write(real / "scripts" / "run.py", "print(1)")
+        registry.known("notes")
+        on = {"claude"}
+        for app in (a for order in itertools.permutations(apps.APPS) for a in order * 2):
+            wanted = on ^ {app}
+            outcome = registry.set_app("notes", app, app in wanted)
+            self.assertTrue(outcome["ok"], outcome)
+            on = wanted
+            item = registry.load()["items"]["notes"]
+            place = registry._present(item)
+            self.assertEqual((place / "scripts" / "run.py").read_text(encoding="utf-8"), "print(1)")
+            found = {a for a, root in (("claude", self.skills), ("codex", self.codex)) if (root / "notes" / "SKILL.md").is_file()}
+            shared = self.codex / "notes"                 # Antigravity reads files that are stored with Codex, but no links
+            if (self.agy / "notes" / "SKILL.md").is_file() or place in self.entries() or shared.is_dir() and not apps.is_link(shared):
+                found.add("antigravity")
+            self.assertEqual(found, on)
+            self.assertEqual(item["state"], "enabled" if on else "disabled")
+            holding = [root / "notes" for root in (self.skills, self.codex, self.agy, self.home / "library") if (root / "notes").is_dir() and not apps.is_link(root / "notes")]
+            self.assertEqual(len(holding), 1 if on else 0, "more than one copy")
+
+    def test_a_skill_stored_with_codex_can_be_taken_out_of_antigravity(self):
+        import apps
+        skill(self.codex, "notes")
+        self.assertEqual(self.sm("go", "list", "--no-ui")["available_in"]["notes"], ["codex", "antigravity"])
+        self.assertEqual(self.share("antigravity", "--off")["available_in"], ["codex"])
+        self.assertTrue(apps.is_link(self.codex / "notes") and (self.codex / "notes" / "SKILL.md").is_file())
+        self.assertEqual(self.share("claude")["available_in"], ["claude", "codex"])
+
+    def test_a_failure_halfway_puts_everything_back(self):
+        import apps
+        import registry
+        from unittest import mock
+        skill(self.skills, "notes")
+        self.share("codex"), self.share("antigravity")
+        real, before = apps.connect, apps.states("notes", self.skills / "notes")
+        calls = []
+
+        def fails_once(app, *rest):
+            calls.append(app)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            return real(app, *rest)
+        with mock.patch.object(apps, "connect", fails_once):
+            self.assertFalse(registry.set_app("notes", "claude", False)["ok"])
+        self.assertEqual(apps.states("notes", self.skills / "notes"), before)
+        self.assertTrue((self.skills / "notes" / "SKILL.md").is_file())
+
+    def test_switching_off_and_on_again_remembers_the_apps(self):
+        skill(self.skills, "notes")
+        self.share("codex"), self.share("antigravity")
+        self.assertTrue(self.sm("disable", "notes")["ok"])
+        self.assertFalse(os.path.lexists(self.codex / "notes") or self.entries())
+        self.assertEqual(self.sm("enable", "notes")["available_in"], ["claude", "codex", "antigravity"])
+        self.sm("remove", "notes", "--yes")
+        self.assertFalse(os.path.lexists(self.codex / "notes") or os.path.lexists(self.skills / "notes") or self.entries())
+        self.assertTrue(self.sm("restore", "notes")["ok"])
+        self.assertTrue((self.codex / "notes" / "SKILL.md").is_file() and self.entries())
+
+    def test_purge_removes_the_link_and_nothing_behind_other_links(self):
+        skill(self.codex, "notes")
+        skill(self.codex, "other")
+        self.share("claude")
+        self.sm("remove", "notes", "--purge", "--yes")
+        self.assertFalse(os.path.lexists(self.skills / "notes") or os.path.lexists(self.codex / "notes"))
+        self.assertTrue((self.codex / "other" / "SKILL.md").is_file())
+
+    def test_a_separate_copy_is_left_alone(self):
+        skill(self.skills, "notes")
+        own = skill(self.codex, "notes", body="Different.")
+        for arguments in (("codex",), ("codex", "--off")):
+            self.assertFalse(self.share(*arguments)["ok"])
+        self.sm("adopt", "notes")
+        self.sm("remove", "notes", "--purge", "--yes")
+        self.assertIn("Different.", (own / "SKILL.md").read_text(encoding="utf-8"))
+
+    def test_antigravitys_own_list_survives(self):
+        mine = {"inherits": [{"path": "/x/skills.json"}], "entries": [{"path": "~/mine", "exclude": ["a"]}]}
+        write(self.list, mine)
+        skill(self.skills, "notes")
+        self.share("antigravity"), self.share("antigravity", "--off")
+        self.assertEqual(json.loads(self.list.read_text(encoding="utf-8")), mine)
+        self.list.write_text("{ broken", encoding="utf-8")
+        self.assertFalse(self.share("antigravity")["ok"])
+        self.assertEqual(self.list.read_text(encoding="utf-8"), "{ broken")
+
+    def test_install_and_update_for_several_apps(self):
+        skill(self.box / "download", "notes")
+        session = self.sm("go", "install", str(self.box / "download"), "--budget", "0", "--no-ui")["session"]
+        done = self.sm("place", "--session", session, "--verdict", "safe", "--reason", "Text.", "--apps", "codex,antigravity", "--yes")
+        self.assertEqual(done["available_in"], ["codex", "antigravity"])
+        self.assertFalse((self.skills / "notes").exists())
+        self.share("claude")
+        write(self.box / "download" / "notes" / "new.md", "New.")
+        self.assertTrue(self.sm("place", "--session", session, "--verdict", "safe", "--reason", "Text.", "--replace", "--yes")["ok"])
+        self.assertTrue((self.skills / "notes" / "new.md").is_file() and (self.codex / "notes" / "new.md").is_file())
+        self.assertEqual(self.sm("list")["tracked"][0].get("problem"), None)
+
+    def test_a_link_leads_to_one_line_in_the_list(self):
+        skill(self.codex, "notes")
+        self.share("claude")
+        listed = self.sm("list")
+        self.assertEqual([len(listed["tracked"]), listed.get("not_tracked")], [1, None])
+
+    def test_apps_folders_are_protected(self):
+        from _common import safe_delete_target
+        for path in (".agents", ".agents/skills", ".gemini/config", ".gemini/config/skills", ".codex"):
+            self.assertFalse(safe_delete_target(Path.home() / path), path)
+        self.assertTrue(safe_delete_target(Path.home() / ".agents/skills/some-skill"))
+
+    def test_zip_for_a_website(self):
+        folder = skill(self.skills, "notes", body="Use the Task tool.")
+        write(folder / "run.py", "import requests"), write(folder / ".env", "KEY=1"), write(folder / "certs" / "my.pem", "x"), write(folder / "app.ts", "x")
+        made = self.sm("pack", "notes", "--for", "gemini")
+        self.assertEqual(sorted(zipfile.ZipFile(made["file"]).namelist()), ["SKILL.md", "app.ts", "run.py"])
+        self.assertEqual(len(made["remarks"]), 3, made["remarks"])
+        self.assertEqual(sorted(made["left_out"]), [".env", "certs/my.pem"])
+        self.assertIn("notes/SKILL.md", zipfile.ZipFile(self.sm("pack", "notes", "--for", "chatgpt")["file"]).namelist())
+        self.assertNotEqual(self.sm("pack", "notes", "--for", "gemini")["file"], made["file"])
 
 
 class Protection(Base):
@@ -180,6 +322,40 @@ class Window(Base):
             with self.assertRaises(flow.Problem):
                 work.begin("install", target)
             self.assertEqual(bool(work.session["local"]), local, target)
+
+    def test_app_symbols_switch_a_skill(self):
+        skill(self.skills, "notes")
+        command = self.start("go", "list")
+        def symbols(screen):
+            return {a["app"]: a["on"] for block in screen.get("after") or [] if block["type"] == "rows" for row in block["items"] for a in row.get("apps") or []}
+        self.assertEqual(symbols(self.until(lambda s: s["title"] == "Installed" and s["status"] == "ask")), {"claude": True, "codex": False, "antigravity": False})
+        self.press("app:codex", "notes")
+        self.until(lambda s: symbols(s).get("codex") and s["status"] == "ask")
+        self.assertTrue((self.box / "home" / ".agents" / "skills" / "notes" / "SKILL.md").is_file())
+        self.press("app:claude", "notes")
+        self.until(lambda s: symbols(s).get("claude") is False and s["status"] == "ask")
+        self.press("done")
+        self.assertEqual(self.result(command)["did"], ["made notes available in Codex", "took notes out of Claude"])
+
+    def test_install_asks_for_the_apps(self):
+        own = skill(self.box / "mine", "notes")
+        session = self.result(self.start("go", "install", str(own), "--budget", "0"))["session"]
+        judgement = self.box / "judgement.json"
+        write(judgement, {"verdict": "safe", "reason": "For this test.", "findings": []})
+        command = subprocess.Popen([sys.executable, str(SM), "go", "report", "--session", session, "--file", str(judgement)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: (command.poll() is None and command.kill(), command.stdout.close(), command.stderr.close()))
+        report = self.until(lambda s: s["title"] == "Safety report" and s["status"] == "ask")
+        self.press(next(b["id"] for b in report["buttons"] if b.get("primary")))
+        self.until(lambda s: s["title"] == "Options")
+        self.press("install", options={"app:claude": False})
+        self.until(lambda s: s["title"] == "Options" and s.get("statusText"))
+        self.assertFalse((self.skills / "notes").exists())
+        self.press("install", options={"app:codex": True})
+        self.until(lambda s: s["title"] == "Installed")
+        self.assertTrue((self.box / "home" / ".agents" / "skills" / "notes" / "SKILL.md").is_file())
+        self.assertFalse((self.skills / "notes").exists())
+        self.call("/bye", {})
+        self.assertEqual(self.result(command)["installed"][0]["available_in"], ["codex"])
 
     def test_uninstall_asks_first(self):
         skill(self.skills, "notes")
