@@ -4,10 +4,13 @@
 
 Check a skill before you install it, choose which of your apps can use it, and remove it cleanly.
 
-A skill is a set of instructions, often with programs, that Claude follows on your computer. Most people cannot
-judge the code of a skill they find on GitHub. With Skill Manager, Claude reads that code for you, explains in plain
-words what it found, and installs nothing until you agree. The steps appear in a window like those of an ordinary
-installer.
+A skill is a set of instructions, often with programs, that an AI app such as Claude, Codex or Antigravity follows
+on your computer. Most people cannot judge the code of a skill they find on GitHub. With Skill Manager, Claude reads that
+code for you, explains in plain words what it found, and installs nothing until you agree. The steps appear in a window
+like those of an ordinary installer.
+
+**New: one skill, several apps.** Each skill has a switch for Claude, Codex and Antigravity. For the websites of Gemini,
+ChatGPT and Claude, it can make a ZIP file to upload. [How this works](#one-skill-several-apps)
 
 ![Someone asks Claude to install a skill. The window checks the files, and the safety report says "Do not install", because the skill sends the user's private login key to a stranger's server and tells Claude not to mention it. The user deletes the download, and nothing was installed.](docs/demo.gif)
 
@@ -17,7 +20,8 @@ minutes.*
 ## Install
 
 You need [Claude Code](https://code.claude.com/docs), Python 3.10 or newer, and Git. There is nothing else to
-install: the helper programs use only what comes with Python.
+install: the helper programs use only what comes with Python. Codex and Antigravity are optional; their symbols appear
+if they are on your computer.
 
 Windows (PowerShell):
 
@@ -48,6 +52,7 @@ Type a command, or say what you want in your own words, for example "Is this ski
 | `/skill-manager check NAME` | Checks an installed skill again |
 | `/skill-manager disable NAME`, `enable NAME` | Switches a skill off and on without deleting it |
 | `/skill-manager uninstall NAME` | Removes it, with or without keeping a copy |
+| "Use NAME in Codex too", in your own words | Switches a skill on in another app, like its symbol in the window |
 | `/skill-manager restore NAME` | Brings back the kept copy |
 | `/skill-manager adopt NAME` | Records the files of a skill, so that you are told when they change |
 | `/skill-manager context` | Shows how much of Claude's context each skill uses |
@@ -100,7 +105,8 @@ open. These connections are made:
 
 - **GitHub**, to download the project you name and look up its age, stars and owner. Your login is not used unless you
   ask for it, for example for a private project.
-- **Claude**, as in any Claude Code session. The code it reads becomes part of your conversation with Claude.
+- **Claude**, as in any Claude Code session. The code it reads becomes part of your conversation with Claude. If you run
+  Skill Manager in Codex or Antigravity, this applies to that app instead.
 - **osv.dev**, only if you install the optional scanner below. The scanner looks up known security problems there,
   using the names and versions of the packages a project needs.
 
@@ -110,7 +116,7 @@ Records, reports and downloads stay on your computer in `~/.claude/skill-manager
 
 - A check lowers the risk. It does not prove that something is safe, and Claude can be wrong.
 - Sharing was tested on Windows with Claude Code, Codex 0.173 and Antigravity 2.37. On macOS and Linux only the automatic
-  tests are run. The ZIP files have not been tried on every website.
+  tests are run. The ZIP files follow the instructions of the websites, but no upload has been tried yet.
 - The protection rules cover Claude's own way of opening files. A program that Claude starts can still open whatever
   your user account can.
 - Plugins are listed, but you switch them on or off and remove them in Claude itself. The scan of installed skills
@@ -152,7 +158,8 @@ have been run. Reports from Mac users are welcome.
 ## Remove Skill Manager
 
 1. If you added protection rules and do not want to keep them, undo them under Protection.
-2. Switch on the skills you want to keep. Skills that are switched off are stored in the records folder.
+2. Switch on, for Claude, every skill you want to keep. Skills that are off, or on only in another app, can be stored in
+   the folder you delete in the next step. Switch Skill Manager itself off in Codex and Antigravity.
 3. Delete the folders `~/.claude/skills/skill-manager` and `~/.claude/skill-manager`. If you used the sandbox, also
    delete `~/.skill-manager` (on Windows, inside WSL).
 
